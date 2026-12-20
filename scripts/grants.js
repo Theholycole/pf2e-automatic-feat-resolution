@@ -18,35 +18,87 @@ function holders(actor, who) {
 
 const focusEntry = (actor) => (actor.itemTypes?.spellcastingEntry ?? []).find((entry) => entry.system?.prepared?.value === "focus");
 
+// (2026-12-20, Astra's Feat review 6.) A given item can come from several feats (Minor Magic and Wizard Dedication both giving one action):
+// the module's copy lists every feat it's there for (flags.grantedBy.sources, the old single grantedBy read as one), and goes only when the
+// last of them is gone — checked against the feats still on the actor, so a feat removed while its item was being made isn't kept as a
+// source. A copy the module didn't make (PF2e's own, or added by hand) is never taken. Each holder's changes run one at a time.
+const queues = new Map();
+function serially(key, fn) {
+    const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
+    queues.set(key, run.catch(() => {}));
+    return run;
+}
+const ownFlag = (item) => item?.flags?.[MODULE_ID]?.grantedBy ?? null;
+export function sourcesOf(item) {
+    const flag = ownFlag(item);
+    if (!flag) return null;
+    const list = Array.isArray(flag.sources) ? flag.sources : flag.item ? [{ actor: flag.actor, item: flag.item }] : [];
+    return list.filter((each) => each?.actor && each?.item);
+}
+const sameSource = (a, b) => a.actor === b.actor && a.item === b.item;
+// The sources whose feat is still on its actor (the feat being removed excluded).
+// (An actor that can't be found here, a token's own copy, is kept: unknown isn't gone.)
+function liveSources(sources, { without = null, known = [] } = {}) {
+    return sources.filter((each) => {
+        if (without && sameSource(each, without)) return false;
+        const owner = known.find((actor) => actor?.id === each.actor) ?? game.actors?.get?.(each.actor);
+        return owner ? Boolean(owner.items?.get?.(each.item)) : true;
+    });
+}
+const flagFor = (sources) => ({ [`flags.${MODULE_ID}.grantedBy`]: { sources, actor: sources[0]?.actor ?? null, item: sources[0]?.item ?? null } });
+
 async function give(feat) {
     const actor = feat.actor;
     if (!actor || !["character", "familiar", "npc"].includes(actor.type)) return;
+    const me = { actor: actor.id, item: feat.id };
     for (const grant of grantsIn(feat)) {
         const source = (await fromUuid(grant.uuid))?.toObject?.();
         if (!source) continue;
         for (const holder of holders(actor, grant.who)) {
-            if (holder.items.some((item) => sourceOf(item) === grant.uuid)) continue;
-            source._stats = { ...(source._stats ?? {}), compendiumSource: grant.uuid };
-            source.flags = { ...(source.flags ?? {}), [MODULE_ID]: { grantedBy: { actor: actor.id, item: feat.id } } };
-            if (source.type === "spell") {
-                const entry = focusEntry(holder);
-                if (!entry) {
-                    ui.notifications?.info(`${feat.name}: ${holder.name} has no focus spellcasting for ${source.name}; add it by hand.`);
-                    continue;
+            await serially(holder.uuid ?? holder.id, async () => {
+                // (Removed while its grant was being read: nothing made.)
+                if (!actor.items.get(feat.id)) return;
+                const there = holder.items.find((item) => sourceOf(item) === grant.uuid);
+                if (there) {
+                    const sources = sourcesOf(there);
+                    if (sources && !sources.some((each) => sameSource(each, me))) await there.update(flagFor([...sources, me]));
+                    return;
                 }
-                source.system = { ...(source.system ?? {}), location: { ...(source.system?.location ?? {}), value: entry.id } };
-            }
-            await holder.createEmbeddedDocuments("Item", [source]);
+                const data = structuredClone(source);
+                data._stats = { ...(data._stats ?? {}), compendiumSource: grant.uuid };
+                data.flags = { ...(data.flags ?? {}), [MODULE_ID]: { grantedBy: { sources: [me], actor: me.actor, item: me.item } } };
+                if (data.type === "spell") {
+                    const entry = focusEntry(holder);
+                    if (!entry) {
+                        ui.notifications?.info(`${feat.name}: ${holder.name} has no focus spellcasting for ${data.name}; add it by hand.`);
+                        return;
+                    }
+                    data.system = { ...(data.system ?? {}), location: { ...(data.system?.location ?? {}), value: entry.id } };
+                }
+                const [made] = (await holder.createEmbeddedDocuments("Item", [data])) ?? [];
+                // (The feat went while the item was being made: its source taken off again, the item gone if nothing else gives it.)
+                if (made && !actor.items.get(feat.id)) await release(holder, made, me, [actor]);
+            });
         }
     }
+}
+
+async function release(holder, item, gone, extra = []) {
+    const sources = sourcesOf(item);
+    if (!sources) return;
+    const left = liveSources(sources, { without: gone, known: [holder, holder.parent?.actor].filter(Boolean).concat(extra) });
+    if (left.length) { if (left.length !== sources.length) await item.update(flagFor(left)); }
+    else await holder.deleteEmbeddedDocuments("Item", [item.id]);
 }
 
 async function takeAway(feat) {
     const actor = feat.actor;
     if (!actor) return;
+    const gone = { actor: actor.id, item: feat.id };
     for (const holder of [actor, ...companionsOf(actor, { actors: [...game.actors], users: [...game.users] })]) {
-        const ids = holder.items.filter((item) => item.flags?.[MODULE_ID]?.grantedBy?.item === feat.id && item.flags[MODULE_ID].grantedBy.actor === actor.id).map((item) => item.id);
-        if (ids.length) await holder.deleteEmbeddedDocuments("Item", ids);
+        await serially(holder.uuid ?? holder.id, async () => {
+            for (const item of holder.items.filter((each) => sourcesOf(each)?.some((source) => sameSource(source, gone)))) await release(holder, item, gone, [actor]);
+        });
     }
 }
 
