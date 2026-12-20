@@ -1,6 +1,7 @@
 // Damage back on a creature that hits or grabs the character (round 57): src/plans/retaliation.js says which feats and when; this rolls
 // the damage as PF2e posts the attack or maneuver, on the active GM's client, the attacker targeted on the card to apply it.
 
+import { tokenDistance } from "./token-distance.js";
 import { effectRules, eventOf, retaliationsFor } from "../src/plans/retaliation.js";
 import { applyFeatEffect } from "./effects.js";
 
@@ -20,7 +21,8 @@ async function onMessage(message) {
     const attackerToken = message.token ?? null;
     const attacker = message.actor ?? attackerToken?.actor ?? null;
     if (defender?.type !== "character" || !attacker || attacker === defender) return;
-    const distance = targetToken?.object && attackerToken?.object && canvas?.grid ? canvas.grid.measurePath([targetToken.object.center, attackerToken.object.center]).distance : null;
+    // (2026-12-20, Astra's Feat review 5: edge to edge with height; another level is never adjacent — scripts/token-distance.js.)
+    const distance = targetToken && attackerToken ? tokenDistance(targetToken, attackerToken) : null;
     const due = retaliationsFor(defender.items, sourceOf, defender.getRollOptions?.(["all"]) ?? [], event, distance);
     const DamageRoll = CONFIG.Dice.rolls.find((roll) => roll.name === "DamageRoll");
     if (!DamageRoll) return;

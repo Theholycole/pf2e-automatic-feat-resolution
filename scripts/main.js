@@ -17,7 +17,8 @@ import { registerSenses, wrapDetectionModes } from "./senses.js";
 import { registerTruesight, truesightSoon } from "./truesight.js";
 import { guardOwnModes, registerSenseZones } from "./sense-zones.js";
 import { applyFeatEffect, byName, registerEndsAfter, togglePassiveEffect } from "./effects.js";
-import { areaOf, inArea } from "../src/compiler/area-targets.js";
+import { areaOf } from "../src/compiler/area-targets.js";
+import { pickArea } from "./area-pick.js";
 import { actingItem, findMaster } from "../src/compiler/companion.js";
 import { fallEases, temperatureProtections, weatherIgnores } from "../src/plans/environment.js";
 import { afterStrikeCard, onOfferMessage, registerOffers } from "./offers.js";
@@ -177,17 +178,11 @@ async function cardForFeat(message) {
     // ("Each enemy within 30 feet": every one on the scene in range, not only the GM's targets; 2026-10-30.)
     const area = areaOf(plan.targeting?.target);
     const source = sourceToken?.object ?? sourceToken;
-    if (area && source && canvas?.tokens) {
-        const around = canvas.tokens.placeables.filter((token) => token.actor && inArea(area, {
-            distance: edgeDistance(source, token),
-            disposition: token.document.disposition,
-            sourceDisposition: source.document.disposition,
-            elevation: token.document.elevation ?? 0,
-            self: token === source || token.actor === item.actor,
-            defeated: !!token.combatant?.defeated || (token.actor.hitPoints?.value ?? 1) <= 0
-        }));
-        if (around.length) return play(item, plan, sourceToken, new Set(around));
-    }
+    // (2026-12-20, Astra's Feat review 5: measured from the acting token's footprint on its own scene — not the canvas the GM is viewing —,
+    // with its level and height (scripts/token-distance.js); "on the ground" from its level's floor; and an area with no one in it stays
+    // empty, never the GM's targets instead. A hidden token in range is still in it; the ability module's card keeps its name to the GM.)
+    const sourceDoc = source?.document ?? source;
+    if (area && sourceDoc?.parent?.tokens) return play(item, plan, sourceToken, new Set(pickArea(area, sourceDoc, { actor: item.actor }).map((doc) => doc.object ?? doc)));
     // ("You": a condition the feat puts on the character itself, Nanite Shroud's concealment; the loop, 2026-10-30.)
     if (/^you$/i.test(plan.targeting?.target ?? "") && source) return play(item, plan, sourceToken, new Set([source]));
     // ("You and your allies", Defiant Banner: the character with the GM's targets.)
@@ -228,14 +223,6 @@ async function regainPoint(item, plan) {
     // (No pool at all, a world without mythic rules: said so, not "all 0"; 2026-10-30 Foundry test.)
     const said = max === 0 ? `has no ${pool.label}s` : next === value ? `already has all ${max} ${pool.label}s` : `regains ${next - value} ${pool.label}${next - value === 1 ? "" : "s"} (${next}${Number.isFinite(max) ? ` of ${max}` : ""})`;
     return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>${item.name}</strong>: ${actor.name} ${said}.</p>${notes}` });
-}
-
-// (Between the tokens' edges, not their centers: a Large token adjacent to the character is 5 feet away, not 10; 2026-10-30 Foundry test,
-// Pouncing Transformation found no one adjacent.)
-function edgeDistance(source, token) {
-    const centers = canvas.grid.measurePath([source.center, token.center]).distance;
-    const sizes = ((Math.max(source.document.width, 1) - 1) + (Math.max(token.document.width, 1) - 1)) / 2;
-    return Math.max(0, centers - sizes * canvas.grid.distance);
 }
 
 // (2026-10-30, "Spell-like feats": Webslinger's 2nd-rank Web at the character's DC, cast through PF2e by the spell module, whose card resolves

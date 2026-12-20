@@ -2,6 +2,7 @@
 // Disease, Hide, Sneak or Seek (or Point Out's action), the active GM's client whispers the actor's owners and the GM a card saying what the
 // degree does, with an Apply button: dying or bleeding ended, the save bonus Effect, hidden or undetected.
 
+import { sameLevel, tokenDistance } from "./token-distance.js";
 import { isSettled, settle } from "./settle.js";
 import { afterAttack, commonCondition, degreeAgainst, recountStealth, senseAttribute, specialSenses, treatmentDC, firstAidResult, seekState, senseCap, skillActionOf, stealthByObserver, treatmentBonus } from "../src/plans/skill-actions.js";
 
@@ -9,7 +10,8 @@ const MODULE_ID = "pf2e-automatic-feat-resolution";
 const FLAG = "skillAction";
 const escape = (text) => String(text ?? "").replace(/[&<>"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[character]);
 const DEGREE_WORDS = { criticalSuccess: "critical success", success: "success", failure: "failure", criticalFailure: "critical failure" };
-const distance = (a, b) => (a && b && canvas?.grid ? canvas.grid.measurePath([a.center, b.center]).distance : null);
+// (2026-12-20, Astra's Feat review 5: edge to edge with height, PF2e's way; another scene or level: Infinity — scripts/token-distance.js.)
+const distance = (a, b) => (a && b ? tokenDistance(a, b) : null);
 // (Not with a module that keeps detection per observer itself, PF2e Perception or PF2e Visioner: theirs.)
 const perObserver = () => ["pf2e-perception", "pf2e-visioner"].some((id) => game.modules.get(id)?.active);
 // The sneaker's state to each observer, on its token: { <observer token id>: "undetected" | "hidden" | "observed" }.
@@ -86,7 +88,7 @@ export async function onSkillActionMessage(message) {
     if (!Number.isFinite(total)) return;
     if (found.slug === "hide" || found.slug === "sneak") {
         const before = statesOf(source);
-        const observers = foesOf(source).map((token) => {
+        const observers = foesOf(source).filter((token) => sameLevel(source, token)).map((token) => {
             const feet = distance(source, token) ?? 0;
             const sensesFull = sensesOf(token.actor);
             return { id: token.id, name: token.name, dc: perceptionDC(token.actor), state: before[token.id] ?? "observed", feet, sensesFull, senses: specialSenses(sensesFull, feet), cap: senseCap(sensesFull, feet) };

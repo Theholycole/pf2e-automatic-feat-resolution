@@ -2,6 +2,7 @@
 // starting or ending, whispered to its owners and the GM as that turn comes. Nothing is used for them; the player decides.
 
 import { turnReminders } from "../src/compiler/turn-reminders.js";
+import { sameLevel, tokenDistance } from "./token-distance.js";
 import { asksForSave, eventTrigger, fitsSave, savesAsked, eventsOf, ownStrikeEvents, ownUseTrigger, preRollTrigger, usesTrigger, weaponFits } from "../src/compiler/event-reminders.js";
 
 const MODULE_ID = "pf2e-automatic-feat-resolution";
@@ -85,7 +86,8 @@ export async function onConditionLost(actor, slug) {
 // When PF2e posts an attack or damage roll aimed at a character (the GM's client): the character's reactions and free actions that
 // trigger on it, and each other character's that trigger on an ally's (in range, when the trigger gives one), whispered to their owners
 // (slice 7, src/compiler/event-reminders.js).
-const distanceBetween = (a, b) => (a && b && canvas?.grid ? canvas.grid.measurePath([a.center, b.center]).distance : null);
+// (2026-12-20, Astra's Feat review 5: edge to edge with height, another scene or level never near — scripts/token-distance.js; null: unknown.)
+const distanceBetween = (a, b) => (a && b ? tokenDistance(a, b) : null);
 
 // (PF2e 8.6 posts a spell's cast with context type "spell-cast": a use, not a later roll from it; 2026-10-30 Foundry test.)
 const isUse = (message) => {
@@ -290,6 +292,7 @@ async function remindFoeActs(foeToken, test, words, positions = null) {
     for (const token of canvas?.tokens?.placeables ?? []) {
         const actor = token.actor;
         if (actor?.type !== "character" || actor === foeToken.actor || token.document.disposition === foeToken.document.disposition) continue;
+        if (!sameLevel(token, foeToken)) continue;
         const distances = positions ? positions.map((point) => canvas.grid.measurePath([token.center, point]).distance) : [distanceBetween(token, foeToken)];
         const due = [...actor.itemTypes.feat, ...actor.itemTypes.action, ...(actor.itemTypes.heritage ?? []), ...(actor.itemTypes.background ?? [])].map((item) => ({ item, read: eventTrigger(item) })).filter(({ read }) => read?.event === "foe-acts" && test(read) && distances.some((distance) => distance !== null && distance <= read.within));
         if (due.length) await whisper(actor, `<strong>${escape(actor.name)}</strong>: ${escape(foeToken.name)} ${escape(words)} near you.`, due);
@@ -311,6 +314,7 @@ async function remindAllyMoves(allyToken, positions) {
     for (const token of canvas?.tokens?.placeables ?? []) {
         const actor = token.actor;
         if (actor?.type !== "character" || actor === allyToken.actor || token.document.disposition !== allyToken.document.disposition) continue;
+        if (!sameLevel(token, allyToken)) continue;
         const distances = positions.map((point) => canvas.grid.measurePath([token.center, point]).distance);
         const due = [...actor.itemTypes.feat, ...actor.itemTypes.action, ...(actor.itemTypes.heritage ?? []), ...(actor.itemTypes.background ?? [])].map((item) => ({ item, read: eventTrigger(item) })).filter(({ read }) => read?.event === "ally-moves" && distances.some((distance) => distance !== null && distance <= read.within));
         if (due.length) await whisper(actor, `<strong>${escape(actor.name)}</strong>: ${escape(allyToken.name)} moves near you.`, due);

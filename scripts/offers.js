@@ -4,6 +4,7 @@
 
 import { REACTION_OFFERS, afterStrikeOf, doubled, effectRulesFor, levelDC, offerFits, offerOf, rollOf, tempHPFrom, withD20 } from "../src/plans/offers.js";
 import { applyFeatEffect } from "./effects.js";
+import { sameLevel, tokenDistance } from "./token-distance.js";
 import { isSettled, itemUse, settle } from "./settle.js";
 
 const MODULE_ID = "pf2e-automatic-feat-resolution";
@@ -12,22 +13,14 @@ const sourceOf = (item) => item?._stats?.compendiumSource ?? item?.sourceId ?? i
 const escape = (text) => String(text ?? "").replace(/[&<>"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[character]);
 const UUIDS = new Set(REACTION_OFFERS.map((entry) => entry.uuid));
 const offersOf = (actor) => [...(actor?.itemTypes?.feat ?? []), ...(actor?.itemTypes?.action ?? [])].filter((item) => UUIDS.has(sourceOf(item))).map((item) => ({ item, entry: offerOf(sourceOf(item)) }));
-const distance = (a, b) => (a && b && canvas?.grid ? canvas.grid.measurePath([a.center, b.center]).distance : null);
-// (Edge to edge, a Large token's.)
-const edgeDistance = (a, b) => {
-    const centers = distance(a, b);
-    if (centers === null) return null;
-    const sizes = ((Math.max(a.document.width, 1) - 1) + (Math.max(b.document.width, 1) - 1)) / 2;
-    return Math.max(0, centers - sizes * canvas.grid.distance);
-};
+// (Edge to edge with height, PF2e's way — scripts/token-distance.js, Astra's Feat review 5; another scene or level: null.)
+const edgeDistance = (a, b) => { if (!a || !b) return null; const feet = tokenDistance(a, b); return Number.isFinite(feet) ? feet : null; };
 // (2026-12-20, Astra's Feat review 1: a creature the GM hid isn't named to players.)
 const nameOf = (doc, actor) => (doc && (doc.hidden ?? doc.document?.hidden) ? "an unseen creature" : escape(actor?.name ?? doc?.name ?? ""));
 const gmIds = () => game.users.filter((user) => user.isGM).map((user) => user.id);
 const isGMUser = (id) => Boolean((game.users.get?.(id) ?? [...(game.users ?? [])].find((user) => user.id === id))?.isGM);
 const reachOf = (actor) => Number(actor?.getReach?.({ action: "attack" })) || 5;
 // (2026-12-20, Astra's batch-7 review 5: tokens on two levels of a scene are never in reach — Foundry 14's token.level.)
-const levelOfToken = (token) => { const doc = token?.document ?? token; return doc?.level?.id ?? doc?.level ?? doc?._source?.level ?? null; };
-const sameLevel = (a, b) => !levelOfToken(a) || !levelOfToken(b) || levelOfToken(a) === levelOfToken(b);
 const edgeOnLevel = (a, b) => (sameLevel(a, b) ? edgeDistance(a, b) : null);
 
 // Damage by type in a PF2e damage roll message: { mental: 7, … }.
