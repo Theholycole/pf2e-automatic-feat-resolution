@@ -119,11 +119,21 @@ async function healNow(message, data, patient, progress) {
     const before = Number(hp?.value) || 0;
     const next = Math.min(Number(hp?.max) || Infinity, before + data.healing);
     // (Batch 9: each write read back before it counts; the Hit Points actually restored kept for the card, a retry's too.)
+    // (Batch 10: the attempt recorded before the Hit Points change — from what to what —, so a retry after a failed record knows whether it
+    // already landed: at the attempt's result, counted done; still at its start, tried again; anything else, the GM's to check.)
     if (!progress.has("hp")) {
-        await patient.update({ "system.attributes.hp.value": next });
-        const after = Number(patient.system?.attributes?.hp?.value) || 0;
-        if (after !== next) throw new Error(`${patient.name}'s Hit Points couldn't be changed.`);
-        await progress.did("hp", { restored: after - before });
+        const attempt = progress.get("hp-attempt");
+        if (attempt && before === Number(attempt.next)) await progress.did("hp", { restored: Number(attempt.next) - Number(attempt.before) });
+        else if (attempt && before !== Number(attempt.before)) {
+            ui.notifications.warn(`${patient.name}'s Hit Points changed since this ${what} was tried; check them and apply it by hand if it didn't land.`);
+            return { nothing: true, why: `${patient.name}'s Hit Points changed since it was tried — the GM checks it` };
+        } else {
+            await progress.did("hp-attempt", { before, next });
+            await patient.update({ "system.attributes.hp.value": next });
+            const after = Number(patient.system?.attributes?.hp?.value) || 0;
+            if (after !== next) throw new Error(`${patient.name}'s Hit Points couldn't be changed.`);
+            await progress.did("hp", { restored: after - before });
+        }
     }
     const restored = Number(progress.get("hp")?.restored ?? data.healing);
     const healer = data.healer ? fromUuidSync(data.healer) : null;
