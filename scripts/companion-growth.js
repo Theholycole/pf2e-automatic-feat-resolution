@@ -48,6 +48,11 @@ async function grow(feat) {
             if (created) await companion.deleteEmbeddedDocuments("Item", [created.id]);
             return;
         }
+        // (2026-12-20, Astra's Feat review coverage: nothing made — refused by another module or the server —: said to the GM, not "gains".)
+        if (!created) {
+            ui.notifications?.warn(`${feat.name}: ${companion.name} didn't get ${source.name} (the item wasn't created); add it by hand.`);
+            continue;
+        }
         await ChatMessage.create({ content: `<p><strong>${foundry.utils.escapeHTML(feat.name)}</strong>: ${foundry.utils.escapeHTML(companion.name)} gains ${foundry.utils.escapeHTML(source.name)}.</p>`, whisper: game.users.filter((user) => user.isGM || companion.testUserPermission(user, "OWNER")).map((user) => user.id) });
     }
 }

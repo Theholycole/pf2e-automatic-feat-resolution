@@ -26,3 +26,29 @@ test("companion growth: the choices", () => {
     assert.ok(growthOf("Compendium.pf2e.feats-srd.Item.cTR67ZKDD1EKntXw").construct);
     assert.equal(growthOf("nope"), null);
 });
+
+// 2026-12-20, Astra's Feat review coverage: the companion's item not created (refused) → a warning, no "gains" line, nothing left.
+test("companion growth live: creation returns nothing → warned, no chat line", async () => {
+    const UUID = "Compendium.pf2e.feats-srd.Item.tpkJXDpSuGznfzGJ";
+    const hooks = {}, warnings = [], chats = [];
+    const master = { id: "M", type: "character", name: "Ranger", items: new Map() };
+    const companion = { id: "C", type: "npc", name: "Wolf", flags: { "pf2e-automatic-feat-resolution": { master: "M" } }, system: { traits: { value: ["minion"] } }, traits: new Set(["minion"]),
+        itemTypes: { class: [{ slug: "animal-companion", name: "Animal Companion" }] }, items: Object.assign([], { map: Array.prototype.map }),
+        async createEmbeddedDocuments() { return []; }, async deleteEmbeddedDocuments() { throw new Error("nothing to delete"); } };
+    Object.assign(globalThis, {
+        Hooks: { on: (key, fn) => (hooks[key] = fn) },
+        ui: { notifications: { warn: (text) => warnings.push(text), info: (text) => warnings.push(text) } },
+        ChatMessage: { create: async (data) => chats.push(data), getWhisperRecipients: () => [] },
+        fromUuid: async (uuid) => ({ name: uuid.endsWith(UUID.slice(-16)) ? "Mature Animal Companion" : "Mature", toObject: () => ({ name: "Mature", type: "action", system: {} }) }),
+        foundry: { utils: { escapeHTML: (text) => String(text) }, applications: { api: {} } },
+        game: { user: { isGM: true, isActiveGM: true }, users: Object.assign([], { activeGM: null }), actors: [master, companion] }
+    });
+    const { registerCompanionGrowth } = await import("../scripts/companion-growth.js");
+    registerCompanionGrowth();
+    const feat = { id: "F", type: "feat", name: "Mature Animal Companion", sourceId: UUID, actor: master };
+    master.items.set("F", feat);
+    hooks.createItem(feat, {}, "u");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(chats.length, 0);
+    assert.ok(warnings.some((text) => /wasn't created/.test(text)), warnings.join(" | "));
+});

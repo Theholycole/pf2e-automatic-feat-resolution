@@ -46,7 +46,7 @@ const withRollData = (dcs, item) => (dcs ? { ...dcs, resolve: (formula) => Roll.
 // The item module's card for a feat's plan it read (plan.builtin "teleport", "reroll"), or nothing without that module.
 function postItemCard(item, plan, sourceToken, message) {
     const post = itemApi()?.live?.postCard;
-    if (!post) return Promise.resolve(null);
+    if (!post) { missingModule("PF2e Automatic Item Resolution", item); return Promise.resolve(null); }
     const token = sourceToken?.object ?? sourceToken ?? item.actor.getActiveTokens?.(true)?.[0] ?? null;
     return post({ plan, item, actor: item.actor, token, message });
 }
@@ -229,7 +229,7 @@ async function regainPoint(item, plan) {
 // it. Its UUID by name in the text ("…Item.Web") is the pack's entry of that name.)
 async function castSpellLike(item, plan, sourceToken, message) {
     const cast = spellApi()?.castFromItem;
-    if (!cast) return;
+    if (!cast) return missingModule("PF2e Automatic Spell Resolution", item);
     const uuid = byName(plan.spell.uuid);
     if (!uuid) return;
     const recorded = (message.getFlag?.(MODULE_ID, "targets") ?? []).map((each) => fromUuidSync(each)).filter(Boolean).map((token) => token.object ?? token);
@@ -263,6 +263,15 @@ async function counteractWithPerception(item, plan) {
     const kept = all.filter((rule) => !ours(rule));
     if (all.length - kept.length === 1 && before === value) return;
     await stat.update({ "system.rules": [...kept, { key: "FlatModifier", selector: "counteract-check", slug: "feat-perception", label: `${item.name} (Perception)`, value, ...(traits.length ? { predicate: traits } : {}) }] });
+}
+
+// (2026-12-20, Astra's Feat review coverage: a feat whose card another module makes, with that module off — Webslinger's Web without the
+// spell module, a reroll without the item module —: the GM told once a session per module, not silent; PF2e's own card stands.)
+const missingSaid = new Set();
+function missingModule(name, item) {
+    if (missingSaid.has(name) || !game.user?.isGM) return;
+    missingSaid.add(name);
+    ui.notifications?.info?.(`${item?.name ?? "A feat"}: ${name} isn't active, so its card isn't made; PF2e's own card stands. (Said once.)`);
 }
 
 let warned = false;
