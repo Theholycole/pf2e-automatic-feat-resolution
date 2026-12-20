@@ -4,7 +4,8 @@
 
 import { sameLevel, tokenDistance } from "./token-distance.js";
 import { isSettled, settle } from "./settle.js";
-import { afterAttack, commonCondition, degreeAgainst, recountStealth, senseAttribute, specialSenses, treatmentDC, firstAidResult, seekState, senseCap, skillActionOf, stealthByObserver, treatmentBonus } from "../src/plans/skill-actions.js";
+import { reaches } from "./sense-zones.js";
+import { sensesThatReach, afterAttack, commonCondition, degreeAgainst, recountStealth, senseAttribute, specialSenses, treatmentDC, firstAidResult, seekState, senseCap, skillActionOf, stealthByObserver, treatmentBonus } from "../src/plans/skill-actions.js";
 
 const MODULE_ID = "pf2e-automatic-feat-resolution";
 const FLAG = "skillAction";
@@ -90,7 +91,7 @@ export async function onSkillActionMessage(message) {
         const before = statesOf(source);
         const observers = foesOf(source).filter((token) => sameLevel(source, token)).map((token) => {
             const feet = distance(source, token) ?? 0;
-            const sensesFull = sensesOf(token.actor);
+            const sensesFull = sensesThatReach(sensesOf(token.actor), (type) => reaches(type, token, source));
             return { id: token.id, name: token.name, dc: perceptionDC(token.actor), state: before[token.id] ?? "observed", feet, sensesFull, senses: specialSenses(sensesFull, feet), cap: senseCap(sensesFull, feet) };
         }).filter((row) => row.dc);
         if (!observers.length) return;

@@ -49,6 +49,12 @@ const VISION = new Set(["darkvision", "greater-darkvision", "low-light-vision", 
 
 // The best the sneaker can be to an observer with these senses ([{ type, acuity, range }]) at this distance: a precise non-visual sense in
 // range sees it ("observed"); an imprecise one (scent, tremorsense) knows its square ("hidden"); else "undetected".
+// (2026-12-20, Astra's Feat review 9: the observer's senses that reach the sneaker from where they stand — the same check the scene's
+// sense display uses (scripts/sense-zones.js reaches: wavesense only with both in water, a silent area cutting hearing) —; works(type) → boolean.)
+export function sensesThatReach(senses = [], works = () => true) {
+    return senses.filter((sense) => works(sense.type));
+}
+
 export function senseCap(senses = [], feet = 0) {
     const inRange = (sense) => !VISION.has(sense.type) && (sense.range === null || sense.range === undefined || !Number.isFinite(Number(sense.range)) || Number(sense.range) >= feet);
     if (senses.some((sense) => sense.acuity === "precise" && inRange(sense))) return "observed";
