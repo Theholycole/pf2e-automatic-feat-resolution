@@ -2,7 +2,7 @@
 // hearing or echolocation into, out of or through it), or blocks chosen senses. The detection modes ask senseReaches
 // (src/compiler/sense-zones.js) with the areas the two tokens are in and the ones the line between them crosses.
 
-import { BLOCKABLE, CONDITIONS, insideConditions, senseReaches } from "../src/compiler/sense-zones.js";
+import { BLOCKABLE, CONDITIONS, handOver, insideConditions, senseReaches } from "../src/compiler/sense-zones.js";
 
 const MODULE_ID = "pf2e-automatic-feat-resolution";
 export const BEHAVIOR = `${MODULE_ID}.senses`;
@@ -104,6 +104,9 @@ const fromArea = (actor, behavior) => (actor?.itemTypes?.condition ?? []).filter
 async function addConditions(token, behavior, system) {
     const actor = token?.actor;
     if (!actor || !behavior) return;
+    return serially(actor.uuid, () => addNow(actor, behavior, system));
+}
+async function addNow(actor, behavior, system) {
     const wanted = insideConditions({ silent: system.silent, deafens: system.deafens, conditions: [...(system.conditions ?? [])] });
     const items = [];
     for (const slug of wanted) {
@@ -114,7 +117,40 @@ async function addConditions(token, behavior, system) {
     if (items.length) await actor.createEmbeddedDocuments("Item", items);
 }
 
+// (2026-12-20, Astra's Feat review 10: leaving one silent area while still in another keeps deafened — handed to the area still holding the
+// creature —; only the module's own conditions, never one it had from elsewhere. One actor's changes at a time.)
+const queues = new Map();
+function serially(key, fn) {
+    const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
+    queues.set(key, run.catch(() => {}));
+    return run;
+}
+function stillIn(token, region) {
+    const doc = token?.document ?? token;
+    if (region.tokens?.has?.(doc)) return true;
+    const point = doc?.object?.center ?? token?.center;
+    return point ? inside(region, point, doc?.elevation ?? 0) : false;
+}
+function otherAreas(token, behavior) {
+    const scene = (token?.document ?? token)?.parent;
+    const others = [];
+    for (const region of scene?.regions ?? []) {
+        for (const each of region.behaviors ?? []) {
+            if (each.type !== BEHAVIOR || each.disabled || each.uuid === behavior.uuid || !stillIn(token, region)) continue;
+            others.push({ uuid: each.uuid, silent: !!each.system.silent, deafens: each.system.deafens, conditions: [...(each.system.conditions ?? [])] });
+        }
+    }
+    return others;
+}
+
 async function removeConditions(token, behavior) {
-    const held = fromArea(token?.actor, behavior);
-    if (held.length) await token.actor.deleteEmbeddedDocuments("Item", held.map((item) => item.id));
+    const actor = token?.actor;
+    if (!actor || !behavior) return;
+    return serially(actor.uuid, async () => {
+        const held = fromArea(actor, behavior);
+        if (!held.length) return;
+        const { keep, drop } = handOver(held.map((item) => ({ id: item.id, slug: item.slug })), otherAreas(token, behavior));
+        if (keep.length) await actor.updateEmbeddedDocuments("Item", keep.map(({ id, to }) => ({ _id: id, [`flags.${MODULE_ID}.senseArea`]: to })));
+        if (drop.length) await actor.deleteEmbeddedDocuments("Item", drop);
+    });
 }

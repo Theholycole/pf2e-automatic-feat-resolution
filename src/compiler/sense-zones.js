@@ -18,6 +18,17 @@ export function senseReaches(sense, { source = [], target = [], crossed = [] } =
     return true;
 }
 
+// (2026-12-20, Astra's Feat review 10.) Leaving one area: each condition it gave ({ id, slug }) passes to another area the creature is still
+// in that gives it too (others: [{ uuid, silent, deafens, conditions }]), or goes. → { keep: [{ id, to }], drop: [id] }.
+export function handOver(held = [], others = []) {
+    const keep = [], drop = [];
+    for (const item of held) {
+        const still = others.find((zone) => insideConditions(zone).includes(item.slug));
+        if (still) keep.push({ id: item.id, to: still.uuid }); else drop.push(item.id);
+    }
+    return { keep, drop };
+}
+
 // The conditions a creature has while inside an area: those the area gives, and deafened in a silent one (unless it says not).
 export const CONDITIONS = ["blinded", "concealed", "dazzled", "deafened", "fatigued", "immobilized", "invisible", "off-guard", "prone"];
 export function insideConditions({ silent = false, deafens = true, conditions = [] } = {}) {
