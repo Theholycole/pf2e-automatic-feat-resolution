@@ -55,7 +55,7 @@ test("refused or cancelled gives it back; a throw too", async () => {
     assert.deepEqual(await settle(message, "use", async () => ({ retry: true })), { retry: true });
     assert.equal(isSettled(message, "use"), false);
     await assert.rejects(settle(message, "use", async () => { throw new Error("boom"); }), /boom/);
-    assert.equal(message.flags[ID]?.settled?.use, undefined);
+    assert.equal(message.flags[ID]?.settled?.use?.status, "open");
     let runs = 0;
     await settle(message, "use", async () => { runs++; });
     assert.equal(runs, 1);
@@ -129,4 +129,47 @@ test("First Aid: two views raise wounded once; a patient no longer dying gets no
     click({ preventDefault() {} });
     await settle20();
     assert.equal(wounded, 1);
+});
+
+// (2026-12-20, Astra's batch-7 review 3–4, from its offers.mjs: Drink of my Foes once per Strike across cards, with the Barrow's Edge only;
+// a blind Strike's follow-up to GMs only; one daily use across two cards.)
+test("Drink of my Foes: two cards for one Barrow's Edge hit heal once; another weapon gets none; a blind Strike's card is the GMs'", async () => {
+    setGlobals();
+    const hooks = {};
+    const posts = [];
+    const DRINK = "Compendium.pf2e.actionspf2e.Item.vZwa0PZLQvm3X5ME";
+    const hp = { value: 10, max: 60, temp: 0 };
+    const actor = { uuid: "Actor.hero", type: "character", name: "Hero", isOwner: true, system: { attributes: { hp } }, testUserPermission: () => true, update: async (data) => { await tick(); hp.value = data["system.attributes.hp.value"]; }, itemTypes: { feat: [], action: [] } };
+    const drink = { uuid: "Actor.hero.Item.drink", name: "Drink of my Foes", actor, _stats: { compendiumSource: DRINK }, system: {} };
+    const docs = new Map([[actor.uuid, actor], [drink.uuid, drink], ["Scene.s.Token.foe", { uuid: "Scene.s.Token.foe", actor: { name: "Foe" }, hidden: false }]]);
+    Object.assign(globalThis, { Hooks: { on: (key, fn) => (hooks[key] = fn) }, canvas: { tokens: { placeables: [] } }, fromUuidSync: (key) => docs.get(key) ?? null, fromUuid: async (key) => docs.get(key) ?? null,
+        ChatMessage: { getSpeaker() {}, create: async (data) => { const made = messageOf(`c${posts.length}`, data.flags ?? {}); Object.assign(made, { content: data.content, whisper: data.whisper ?? [] }); posts.push(made); game.messages.set(made.id, made); return made; } } });
+    const { afterStrikeCard, onOfferMessage, registerOffers } = await import("../scripts/offers.js");
+    registerOffers();
+    const strike = async (id, weapon, { blind = false } = {}) => {
+        const attack = messageOf(id, { pf2e: { context: { type: "attack-roll", outcome: "success", options: ["action:strike", "item:id:w"], target: { token: "Scene.s.Token.foe" } } } });
+        Object.assign(attack, { actor, item: { id: "w", name: weapon }, blind, rolls: [{ total: 25 }] });
+        game.messages.set(id, attack);
+        await onOfferMessage(attack);
+        const damage = messageOf(`${id}d`, { pf2e: { context: { type: "damage-roll", options: ["action:strike", "item:id:w"], target: { token: "Scene.s.Token.foe" } } } });
+        Object.assign(damage, { actor, item: { id: "w", name: weapon }, blind, rolls: [{ total: 20 }] });
+        await onOfferMessage(damage);
+    };
+    const press = (card) => { let click; hooks.renderChatMessageHTML(card, { querySelectorAll: () => [{ dataset: {}, addEventListener: (_type, fn) => (click = fn), set disabled(_v) {}, get disabled() { return false; } }] }); return click({ preventDefault() {} }); };
+    await strike("s1", "Barrow's Edge");
+    await afterStrikeCard(drink);
+    await afterStrikeCard(drink);
+    const cards = posts.filter((post) => post.flags?.[ID]?.offer);
+    assert.equal(cards.length, 2);
+    await Promise.all(cards.map(press));
+    await settle20();
+    assert.equal(hp.value, 20, "healed once for one Strike");
+    await strike("s2", "Longsword");
+    const before = posts.length;
+    await afterStrikeCard(drink);
+    assert.match(posts.at(-1).content, /not the weapon it needs/);
+    assert.equal(posts.length, before + 1);
+    await strike("s3", "Barrow's Edge", { blind: true });
+    await afterStrikeCard(drink);
+    assert.deepEqual(posts.at(-1).whisper, ["gm"]);
 });

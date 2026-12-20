@@ -236,7 +236,7 @@ export function withD20(total, oldDie, newDie, dc) {
 export const AFTER_STRIKE = [
     {
         uuid: "Compendium.pf2e.actionspf2e.Item.vZwa0PZLQvm3X5ME", name: "Drink of my Foes",
-        needs: ["success", "criticalSuccess"], does: { kind: "heal-half" },
+        needs: ["success", "criticalSuccess"], does: { kind: "heal-half" }, weapon: /barrow'?s edge/i,
         notes: ["Your last action must have been that Strike, with the Barrow's Edge."]
     },
     {

@@ -89,7 +89,7 @@ async function onHealMessage(message) {
 // (2026-12-20, Astra's Feat review 3: once per roll, settled by the active GM — not per immunity, which can be removed; a healer who
 // doesn't own the patient has the active GM apply it; the patient already immune to this healer's Battle Medicine or Treat Wounds gets none.)
 const HEAL_QUERY = `${MODULE_ID}.wbHeal`;
-async function applyHeal(message) {
+async function applyHeal(message, progress) {
     const data = message.flags[MODULE_ID].wbHeal;
     const patient = fromUuidSync(data.token)?.actor;
     if (!patient) { ui.notifications.warn("The patient isn't there any more."); return { retry: true }; }
@@ -97,35 +97,43 @@ async function applyHeal(message) {
         const gm = game.users.activeGM;
         const healer = data.healer ? fromUuidSync(data.healer) : null;
         if (!gm?.query || gm.isSelf || !healer?.isOwner) { ui.notifications.warn("Only the GM or the patient's owner can apply it."); return { retry: true }; }
-        return (await gm.query(HEAL_QUERY, { messageId: message.id, userId: game.user.id })) ?? { retry: true };
+        return (await gm.query(HEAL_QUERY, { messageId: message.id, userId: game.user.id, progress: { messageId: progress.messageId, key: progress.key, token: progress.token, steps: progress.steps } })) ?? { retry: true };
     }
-    return healNow(message, data, patient);
+    return healNow(message, data, patient, progress);
 }
-async function onHealQuery({ messageId, userId } = {}) {
+async function onHealQuery({ messageId, userId, progress = null } = {}) {
     const message = game.messages.get(messageId);
     const data = message?.flags?.[MODULE_ID]?.wbHeal;
     const user = game.users.get(userId);
     const healer = data?.healer ? fromUuidSync(data.healer) : null;
     const patient = data ? fromUuidSync(data.token)?.actor : null;
-    if (!data || !patient || !user || !healer?.testUserPermission?.(user, "OWNER")) return { retry: true };
-    return healNow(message, data, patient);
+    if (!data || !patient || !user || !healer?.testUserPermission?.(user, "OWNER") || !progress?.token) return { retry: true };
+    return healNow(message, data, patient, progressOf(progress));
 }
-async function healNow(message, data, patient) {
+// (Each step recorded once it's done — the Hit Points, the immunity, the card —, so a retry after a failure does only what's left.)
+async function healNow(message, data, patient, progress) {
     const what = data.battle ? "Battle Medicine" : "Treat Wounds";
     const immune = (patient.itemTypes?.effect ?? []).some((effect) => effect.flags?.[MODULE_ID]?.immunity?.what === what && effect.flags[MODULE_ID].immunity.healer === data.healer && effect.flags[MODULE_ID].source !== message.id);
-    if (immune) { ui.notifications.warn(`${patient.name} is immune to this ${what} now.`); return { nothing: true }; }
+    if (immune && !progress.has("hp")) { ui.notifications.warn(`${patient.name} is immune to this ${what} now.`); return { nothing: true, why: `${patient.name} is immune to this ${what}` }; }
     const hp = patient.system?.attributes?.hp;
     const before = Number(hp?.value) || 0;
     const next = Math.min(Number(hp?.max) || Infinity, before + data.healing);
-    await patient.update({ "system.attributes.hp.value": next });
+    if (!progress.has("hp")) {
+        await patient.update({ "system.attributes.hp.value": next });
+        await progress.did("hp");
+    }
     const healer = data.healer ? fromUuidSync(data.healer) : null;
-    await patient.createEmbeddedDocuments("Item", [{
+    if (!progress.has("immunity") && !(patient.itemTypes?.effect ?? []).some((effect) => effect.flags?.[MODULE_ID]?.source === message.id && effect.flags[MODULE_ID].immunity)) await patient.createEmbeddedDocuments("Item", [{
         name: `Effect: ${what} Immunity${healer ? ` (${healer.name})` : ""}`, type: "effect", img: data.battle ? "icons/svg/regen.svg" : "icons/svg/heal.svg",
         flags: { [MODULE_ID]: { immunity: { what, healer: data.healer }, source: message.id } },
         system: { description: { value: `<p>Immune to ${escape(healer?.name ?? "the healer")}'s ${what}.</p>` }, duration: { value: 1, unit: data.battle ? "days" : "hours", expiry: "turn-start", sustained: false }, start: { value: game.time.worldTime }, rules: [], tokenIcon: { show: true } }
     }]);
-    await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: healer ?? undefined }), content: `<p><strong>${what}</strong>: ${escape(patient.name)} regains ${next - before} Hit Points (${next}/${hp?.max}).</p>` });
-    return { healed: next - before };
+    await progress.did("immunity");
+    if (!progress.has("card")) {
+        await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: healer ?? undefined }), content: `<p><strong>${what}</strong>: ${escape(patient.name)} regains ${data.healing} Hit Points (${Number(patient.system?.attributes?.hp?.value) || next}/${hp?.max}).</p>` });
+        await progress.did("card");
+    }
+    return { healed: data.healing };
 }
 
 export function registerWorkbench({ compileItem }) {
@@ -151,7 +159,7 @@ export function registerWorkbench({ compileItem }) {
         button?.addEventListener("click", (event) => {
             event.preventDefault();
             button.disabled = true;
-            settle(message, "heal", () => applyHeal(message))
+            settle(message, "heal", (progress) => applyHeal(message, progress))
                 .then((result) => { if (result?.retry || result?.refused === "pending" || result?.refused === "gone") button.disabled = false; })
                 .catch((error) => { console.error(`${MODULE_ID} | Workbench heal`, error); button.disabled = false; });
         });

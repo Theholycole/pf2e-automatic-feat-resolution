@@ -4,7 +4,7 @@
 
 import { REACTION_OFFERS, afterStrikeOf, doubled, effectRulesFor, levelDC, offerFits, offerOf, rollOf, tempHPFrom, withD20 } from "../src/plans/offers.js";
 import { applyFeatEffect } from "./effects.js";
-import { isSettled, settle } from "./settle.js";
+import { isSettled, itemUse, settle } from "./settle.js";
 
 const MODULE_ID = "pf2e-automatic-feat-resolution";
 const FLAG = "offer";
@@ -24,6 +24,10 @@ const edgeDistance = (a, b) => {
 const nameOf = (doc, actor) => (doc && (doc.hidden ?? doc.document?.hidden) ? "an unseen creature" : escape(actor?.name ?? doc?.name ?? ""));
 const gmIds = () => game.users.filter((user) => user.isGM).map((user) => user.id);
 const reachOf = (actor) => Number(actor?.getReach?.({ action: "attack" })) || 5;
+// (2026-12-20, Astra's batch-7 review 5: tokens on two levels of a scene are never in reach — Foundry 14's token.level.)
+const levelOfToken = (token) => { const doc = token?.document ?? token; return doc?.level?.id ?? doc?.level ?? doc?._source?.level ?? null; };
+const sameLevel = (a, b) => !levelOfToken(a) || !levelOfToken(b) || levelOfToken(a) === levelOfToken(b);
+const edgeOnLevel = (a, b) => (sameLevel(a, b) ? edgeDistance(a, b) : null);
 
 // Damage by type in a PF2e damage roll message: { mental: 7, … }.
 function damageTotals(message) {
@@ -42,12 +46,16 @@ function noteStrike(message, context) {
     const actor = message.actor;
     if (actor?.type !== "character") return;
     const strike = (context.options ?? []).includes("action:strike") || (context.domains ?? []).some((domain) => /strike/.test(domain));
-    if (context.type === "attack-roll" && strike) return lastStrikes.set(actor.uuid, { target: targetKey(context), weapon: weaponOf(context), outcome: context.outcome ?? null, damage: null, at: Date.now() });
+    // (Its weapon's name — Drink of my Foes needs the Barrow's Edge —, its attack message — one card's use for one Strike —, and whether it was
+    // blind: what follows from it is the GMs' only. Astra's batch-7 review 3.)
+    const hidden = Boolean(message.blind) || (Array.isArray(message.whisper) && message.whisper.length > 0 && message.whisper.every((id) => game.users.get?.(id)?.isGM));
+    if (context.type === "attack-roll" && strike) return lastStrikes.set(actor.uuid, { id: message.id, target: targetKey(context), weapon: weaponOf(context), weaponName: message.item?.name ?? null, outcome: context.outcome ?? null, damage: null, hidden, at: Date.now() });
     if (context.type === "damage-roll" && strike) {
         const last = lastStrikes.get(actor.uuid);
         const target = targetKey(context);
         const weapon = weaponOf(context);
-        if (last && last.damage === null && (!target || !last.target || target === last.target) && (!weapon || !last.weapon || weapon === last.weapon)) last.damage = Number(message.rolls?.[0]?.total) || 0;
+        // (Same target and same weapon, both known — no guessing on a missing one.)
+        if (last && last.damage === null && target === last.target && weapon && weapon === last.weapon) { last.damage = Number(message.rolls?.[0]?.total) || 0; last.hidden ||= hidden; }
         else lastStrikes.delete(actor.uuid);
         return;
     }
@@ -60,10 +68,14 @@ export async function afterStrikeCard(item) {
     const actor = item?.actor;
     if (!entry || actor?.type !== "character") return false;
     const last = lastStrikes.get(actor.uuid);
-    const owners = game.users.filter((user) => user.isGM || actor.testUserPermission(user, "OWNER")).map((user) => user.id);
+    const owners = last?.hidden ? gmIds() : game.users.filter((user) => user.isGM || actor.testUserPermission(user, "OWNER")).map((user) => user.id);
     const say = (content) => ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), whisper: owners, content });
     if (!last || !entry.needs.includes(last.outcome)) {
         await say(`<p><strong>${escape(item.name)}</strong>: ${escape(actor.name)}'s last Strike ${last ? "didn't hit" : "wasn't found"}.</p>`);
+        return true;
+    }
+    if (entry.weapon && !entry.weapon.test(last.weaponName ?? "")) {
+        await say(`<p><strong>${escape(item.name)}</strong>: ${escape(actor.name)}'s last Strike was ${last.weaponName ? `with ${escape(last.weaponName)}` : "with a weapon it couldn't name"}, not the weapon it needs.</p>`);
         return true;
     }
     const targetDoc = last.target ? fromUuidSync(last.target) : null;
@@ -81,8 +93,8 @@ export async function afterStrikeCard(item) {
     await ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor }),
         whisper: owners,
-        content: `<p><strong>${escape(actor.name)}</strong>: ${escape(item.name)} after your Strike${target ? ` on ${nameOf(targetDoc, target)}` : ""}${last.damage ? ` (${last.damage} damage)` : ""}.</p>${notes}<p>${buttons}</p>`,
-        flags: { [MODULE_ID]: { [FLAG]: { actor: actor.uuid, item: item.uuid, roll, target: targetDoc?.uuid ?? null, after: true } } }
+        content: `<p><strong>${escape(actor.name)}</strong>: ${escape(item.name)} after your Strike${target ? ` on ${nameOf(targetDoc, target)}` : ""}${last.damage ? ` (${last.damage} damage)` : ""}.${last.hidden ? " (A blind roll: shown to the GMs only.)" : ""}</p>${notes}<p>${buttons}</p>`,
+        flags: { [MODULE_ID]: { [FLAG]: { actor: actor.uuid, item: item.uuid, roll, target: targetDoc?.uuid ?? null, after: true, strike: last.id ?? null } } }
     });
     return true;
 }
@@ -109,10 +121,10 @@ export async function onOfferMessage(message) {
         const allied = !self && Boolean(token && rollerToken) && token.document.disposition === rollerToken.document.disposition;
         const who = self ? "self" : allied ? "ally" : "other";
         const untrainedIn = (skill) => Number(actor.skills?.[skill]?.rank ?? 0) === 0;
-        const distance = !token || !rollerToken ? Infinity : (edgeDistance(token, rollerToken) ?? Infinity);
+        const distance = self ? 0 : !token || !rollerToken ? Infinity : (edgeOnLevel(token, rollerToken) ?? Infinity);
         const inReach = distance <= reachOf(actor);
         const targetToken = targetDoc?.object ?? null;
-        const targetInReach = Boolean(token && targetToken) && (edgeDistance(token, targetToken) ?? Infinity) <= reachOf(actor);
+        const targetInReach = Boolean(token && targetToken) && (edgeOnLevel(token, targetToken) ?? Infinity) <= reachOf(actor);
         for (const { item, entry } of offersOf(actor)) {
             if (!offerFits(entry, roll, { who, untrainedIn, hasTarget: Boolean(target), inReach, targetInReach, distance })) continue;
             // (No uses left now — Cat's Luck at 0 —: not offered. Astra's review 7.)
@@ -149,11 +161,6 @@ function buttonLabel(entry, roll, target, targetDoc = null) {
 
 // The item's own frequency: uses left (none counted: always), and one used, once, when it's used (scripts/settle.js decides once).
 const usesLeft = (item) => { const frequency = item?.system?.frequency; return !frequency || !Number.isFinite(Number(frequency.max)) || (Number(frequency.value ?? frequency.max) || 0) > 0; };
-async function spendUse(item) {
-    const frequency = item?.system?.frequency;
-    if (!frequency || !Number.isFinite(Number(frequency.max)) || !item.isOwner) return;
-    await item.update({ "system.frequency.value": Math.max(0, (Number(frequency.value ?? frequency.max) || 0) - 1) });
-}
 
 // (Its own action type: a free action isn't called a reaction — Astra's review 7.)
 const actionWords = (item) => ({ reaction: " (reaction)", free: " (free action)", action: "" })[item.system?.actionType?.value] ?? "";
@@ -176,7 +183,7 @@ async function use(message, choice = null) {
     const item = await fromUuid(data.item);
     const entry = data.after ? afterStrikeOf(sourceOf(item)) : offerOf(sourceOf(item));
     if (!actor?.isOwner || !item || !entry) return { retry: true };
-    if (!usesLeft(item)) { ui.notifications.warn(`${item.name}: no uses left.`); return { nothing: true }; }
+    // (Its uses: reserved by the caller before this, scripts/settle.js itemUse.)
     const roll = data.roll;
     const targetDoc = data.target ? fromUuidSync(data.target) : null;
     const target = targetDoc?.actor ?? targetDoc ?? null;
@@ -200,6 +207,14 @@ async function use(message, choice = null) {
     if (does.kind === "same-action" && does.action) roll.action = does.action;
     // (The triggering target gone since: nothing done, said — Astra's review 8.)
     if ((does.kind === "same-action" || does.kind === "choose-action") && data.target && !targetDoc) { ui.notifications.warn(`${item.name}: the target isn't there any more.`); return { nothing: true }; }
+    // (Repeat Lesson: the target still in the character's reach, on its level, when it's used — Astra's batch-7 review 5. A target off this
+    // canvas can't be checked or targeted: not used, said, never the current selection instead.)
+    if ((does.kind === "same-action" || does.kind === "choose-action") && data.target && !targetDoc?.object) { ui.notifications.warn(`${item.name}: view the target's scene to use it.`); return { retry: true }; }
+    if (entry.on?.targetWithin === "target-reach") {
+        const mine = actor.getActiveTokens?.(true)?.find((each) => each.document?.parent?.id === targetDoc?.object?.document?.parent?.id) ?? null;
+        const apart = mine ? edgeOnLevel(mine, targetDoc.object) : null;
+        if (apart === null || apart > reachOf(actor)) { ui.notifications.warn(`${item.name}: the target isn't in your reach now.`); return { nothing: true, why: "the target left its reach" }; }
+    }
     if (does.kind === "same-action" || does.kind === "choose-action") {
         // (The triggering target, targeted for this user, as PF2e's action reads the user's targets.)
         const token = targetDoc?.object ?? null;
@@ -265,7 +280,8 @@ function wire(message, html) {
     const buttons = [...(html.querySelectorAll?.(`[data-action="${MODULE_ID}-offer"]`) ?? [])];
     if (!buttons.length) return;
     const actor = fromUuidSync(data.actor);
-    if (usedOn(actor, message) || isSettled(message, "use")) {
+    const strikeMessage = data.after && data.strike ? game.messages.get(data.strike) : null;
+    if (usedOn(actor, message) || isSettled(message, "use") || (strikeMessage && isSettled(strikeMessage, `after-${String(data.item).split(".").pop()}`))) {
         for (const button of buttons) {
             button.disabled = true;
             button.textContent = `${button.textContent} (used)`;
@@ -278,11 +294,20 @@ function wire(message, html) {
         for (const each of buttons) each.disabled = true;
         try {
             // (Once, decided by the active GM; refused, cancelled or nothing done gives it back — Astra's review 4.)
-            const result = await settle(message, "use", async () => {
-                const done = await use(message, button.dataset.choice ?? null);
-                if (!done?.retry && !done?.nothing) await spendUse(await fromUuid(data.item).catch(() => null));
+            // (One Strike's follow-up claimed once, on its attack message, whichever card asks; the item's use reserved before it's done and
+            // given back when it isn't — Astra's batch-7 review 3–4.)
+            const anchor = data.after && data.strike ? game.messages.get(data.strike) ?? message : message;
+            const key = anchor === message ? "use" : `after-${String(data.item).split(".").pop()}`;
+            const result = await settle(anchor, key, async () => {
+                const reserved = await itemUse(data.item, "reserve");
+                if (!reserved?.ok) { ui.notifications.warn(`${fromUuidSync(data.item)?.name ?? "It"}: ${reserved?.why ?? "can't be used"}.`); return { nothing: true, why: reserved?.why ?? "no uses left" }; }
+                let done;
+                try { done = await use(message, button.dataset.choice ?? null); }
+                catch (error) { if (!reserved.unlimited) await itemUse(data.item, "refund").catch(() => null); throw error; }
+                if ((done?.retry || done?.nothing) && !reserved.unlimited) await itemUse(data.item, "refund").catch(() => null);
                 return done;
             });
+            if (anchor !== message && (result?.refused === "done" || !result?.retry)) await message.update?.({ [`flags.${MODULE_ID}.settled.use`]: { status: "done" } }).catch(() => null);
             if (result?.retry || result?.refused === "pending" || result?.refused === "gone") for (const each of buttons) each.disabled = false;
             ui.chat?.updateMessage?.(message);
         } catch (error) { console.error(`${MODULE_ID} | reaction offer`, error); for (const each of buttons) each.disabled = false; }

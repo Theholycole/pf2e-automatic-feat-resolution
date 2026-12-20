@@ -191,8 +191,8 @@ async function apply(message, degree = null) {
         // (Losing dying: wounded 1, or 1 more, and still unconscious at 0 Hit Points; PF2e's removal takes the unconscious it gave; round 110
         // Foundry test.)
         // (On the patient as it is now: no longer dying, or no bleed, is nothing to do — Astra's review 2.)
-        if (data.result.dying && !patient.hasCondition?.("dying")) { ui.notifications.warn(`${patient.name} isn't dying now: nothing applied.`); return { retry: false, nothing: true }; }
-        if (data.result.bleed && !bleeds(patient).length) { ui.notifications.warn(`${patient.name} isn't bleeding now: nothing applied.`); return { retry: false, nothing: true }; }
+        if (data.result.dying && !patient.hasCondition?.("dying")) { ui.notifications.warn(`${patient.name} isn't dying now: nothing applied.`); return { nothing: true, why: "the patient changed" }; }
+        if (data.result.bleed && !bleeds(patient).length) { ui.notifications.warn(`${patient.name} isn't bleeding now: nothing applied.`); return { nothing: true, why: "the patient changed" }; }
         if (data.result.dying === "remove") {
             await patient.decreaseCondition("dying", { forceRemove: true });
             await patient.increaseCondition("wounded");
