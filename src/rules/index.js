@@ -35,12 +35,23 @@ export function compendiumUuid(module, pack, id) {
 export const BATCHES = [batch01, batch02, batch03, batch04, batch05, batch06, batch07, batch08, batch09, batch10, batch12, batch13, batch14, batch15, batch16, batch17, batch18, batch19, batch20, batch21, batch22];
 const BY_UUID = new Map(BATCHES.flat().map((entry) => [entry.uuid, entry]));
 
+// (2026-12-20, Astra's Feat review 12: packs an add-on renamed — the same item IDs, Wizards+ 1.1.3 moved player-options to
+// wizards-player-options. Either name finds the entry; an item has one source, so its rules still go on once.)
+export const PACK_ALIASES = { "pf2e-team-plus-wizards.wizards-player-options": "pf2e-team-plus-wizards.player-options" };
+export function aliasOf(uuid) {
+    const found = /^Compendium\.([^.]+\.[^.]+)\.(.+)$/.exec(String(uuid ?? ""));
+    if (!found) return null;
+    const pack = PACK_ALIASES[found[1]] ?? Object.keys(PACK_ALIASES).find((key) => PACK_ALIASES[key] === found[1]);
+    return pack ? `Compendium.${pack}.${found[2]}` : null;
+}
+export const entryFor = (uuid) => BY_UUID.get(uuid) ?? BY_UUID.get(aliasOf(uuid)) ?? null;
+
 // The item's source in a compendium: PF2e's sourceId, Foundry's _stats.compendiumSource, or the older core flag.
 export const sourceOf = (item) => item?.sourceId ?? item?._stats?.compendiumSource ?? item?.flags?.core?.sourceId ?? null;
 
 // The rules to add to this item: its entry's, less any the item has already (the same key and selector or type).
 export function rulesFor(item) {
-    const entry = BY_UUID.get(sourceOf(item));
+    const entry = entryFor(sourceOf(item));
     if (!entry) return [];
     const own = item?.system?.rules ?? [];
     const same = (a, b) => a.key === b.key && selectorOf(a) === selectorOf(b) && JSON.stringify(a.predicate ?? []) === JSON.stringify(b.predicate ?? []);
