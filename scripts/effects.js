@@ -6,6 +6,16 @@ const MODULE_ID = "pf2e-automatic-feat-resolution";
 
 const escape = (text) => String(text ?? "").replace(/[&<>"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[character]);
 
+// (2026-12-20, Astra's Feat review 11: whether an Effect of ours came from this item — the same compendium source when there is one (two
+// copies of one feat refresh each other), else the same item: its uuid, or its id on the same actor for an Effect made before uuids were
+// kept. Two custom items with no source never match each other.)
+export function sameEffectSource(flag, item) {
+    if (!flag || !item) return false;
+    if (flag.source && item.sourceId) return flag.source === item.sourceId;
+    if (flag.itemUuid && item.uuid) return flag.itemUuid === item.uuid;
+    return Boolean(flag.item) && flag.item === item.id;
+}
+
 export async function applyFeatEffect(item, plan, recipients = null) {
     const actor = item?.actor;
     const effect = plan?.effect;
@@ -21,7 +31,7 @@ export async function applyFeatEffect(item, plan, recipients = null) {
     let created = null;
     for (const each of recipients ?? [actor]) {
         // (Used again: the old one goes, so the time starts over and the bonus doesn't stack with itself.)
-        const same = (other) => other.flags[MODULE_ID].effect.source === item.sourceId || other.flags[MODULE_ID].effect.item === item.id;
+        const same = (other) => sameEffectSource(other.flags[MODULE_ID].effect, item);
         const old = each.itemTypes.effect.filter((other) => ours(other) && (same(other) || (effect.stance && other.flags[MODULE_ID].effect.stance)));
         if (old.length) await each.deleteEmbeddedDocuments("Item", old.map((other) => other.id));
         // (Another stance ended by this one: said, and this one still taken; 2026-10-31 Foundry test, a switch took no stance.)
@@ -37,7 +47,7 @@ export async function applyFeatEffect(item, plan, recipients = null) {
             name: `${effect.stance ? "Stance" : "Effect"}: ${effect.name}`,
             type: "effect",
             img: item.img,
-            flags: { [MODULE_ID]: { effect: { item: item.id, source: item.sourceId ?? null, stance: Boolean(effect.stance), ...(effect.endsAfter ? { endsAfter: effect.endsAfter } : {}) } } },
+            flags: { [MODULE_ID]: { effect: { item: item.id, itemUuid: item.uuid ?? null, source: item.sourceId ?? null, stance: Boolean(effect.stance), ...(effect.endsAfter ? { endsAfter: effect.endsAfter } : {}) } } },
             system: {
                 description: { value: `<p>From <strong>${escape(String(item.name ?? "").trim())}</strong>.</p>${notes}` },
                 duration: effect.duration,
