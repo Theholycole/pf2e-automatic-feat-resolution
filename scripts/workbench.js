@@ -118,22 +118,30 @@ async function healNow(message, data, patient, progress) {
     const hp = patient.system?.attributes?.hp;
     const before = Number(hp?.value) || 0;
     const next = Math.min(Number(hp?.max) || Infinity, before + data.healing);
+    // (Batch 9: each write read back before it counts; the Hit Points actually restored kept for the card, a retry's too.)
     if (!progress.has("hp")) {
         await patient.update({ "system.attributes.hp.value": next });
-        await progress.did("hp");
+        const after = Number(patient.system?.attributes?.hp?.value) || 0;
+        if (after !== next) throw new Error(`${patient.name}'s Hit Points couldn't be changed.`);
+        await progress.did("hp", { restored: after - before });
     }
+    const restored = Number(progress.get("hp")?.restored ?? data.healing);
     const healer = data.healer ? fromUuidSync(data.healer) : null;
-    if (!progress.has("immunity") && !(patient.itemTypes?.effect ?? []).some((effect) => effect.flags?.[MODULE_ID]?.source === message.id && effect.flags[MODULE_ID].immunity)) await patient.createEmbeddedDocuments("Item", [{
+    const hasImmunity = () => (patient.itemTypes?.effect ?? []).some((effect) => effect.flags?.[MODULE_ID]?.source === message.id && effect.flags[MODULE_ID].immunity);
+    if (!progress.has("immunity") && !hasImmunity()) {
+        const made = await patient.createEmbeddedDocuments("Item", [{
         name: `Effect: ${what} Immunity${healer ? ` (${healer.name})` : ""}`, type: "effect", img: data.battle ? "icons/svg/regen.svg" : "icons/svg/heal.svg",
         flags: { [MODULE_ID]: { immunity: { what, healer: data.healer }, source: message.id } },
         system: { description: { value: `<p>Immune to ${escape(healer?.name ?? "the healer")}'s ${what}.</p>` }, duration: { value: 1, unit: data.battle ? "days" : "hours", expiry: "turn-start", sustained: false }, start: { value: game.time.worldTime }, rules: [], tokenIcon: { show: true } }
-    }]);
+        }]);
+        if (!made?.length && !hasImmunity()) throw new Error(`${patient.name}'s immunity couldn't be made.`);
+    }
     await progress.did("immunity");
     if (!progress.has("card")) {
-        await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: healer ?? undefined }), content: `<p><strong>${what}</strong>: ${escape(patient.name)} regains ${data.healing} Hit Points (${Number(patient.system?.attributes?.hp?.value) || next}/${hp?.max}).</p>` });
+        await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: healer ?? undefined }), content: `<p><strong>${what}</strong>: ${escape(patient.name)} regains ${restored} Hit Points (${Number(patient.system?.attributes?.hp?.value) || next}/${hp?.max}).</p>` });
         await progress.did("card");
     }
-    return { healed: data.healing };
+    return { healed: restored };
 }
 
 export function registerWorkbench({ compileItem }) {

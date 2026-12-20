@@ -23,6 +23,7 @@ const edgeDistance = (a, b) => {
 // (2026-12-20, Astra's Feat review 1: a creature the GM hid isn't named to players.)
 const nameOf = (doc, actor) => (doc && (doc.hidden ?? doc.document?.hidden) ? "an unseen creature" : escape(actor?.name ?? doc?.name ?? ""));
 const gmIds = () => game.users.filter((user) => user.isGM).map((user) => user.id);
+const isGMUser = (id) => Boolean((game.users.get?.(id) ?? [...(game.users ?? [])].find((user) => user.id === id))?.isGM);
 const reachOf = (actor) => Number(actor?.getReach?.({ action: "attack" })) || 5;
 // (2026-12-20, Astra's batch-7 review 5: tokens on two levels of a scene are never in reach — Foundry 14's token.level.)
 const levelOfToken = (token) => { const doc = token?.document ?? token; return doc?.level?.id ?? doc?.level ?? doc?._source?.level ?? null; };
@@ -48,14 +49,14 @@ function noteStrike(message, context) {
     const strike = (context.options ?? []).includes("action:strike") || (context.domains ?? []).some((domain) => /strike/.test(domain));
     // (Its weapon's name — Drink of my Foes needs the Barrow's Edge —, its attack message — one card's use for one Strike —, and whether it was
     // blind: what follows from it is the GMs' only. Astra's batch-7 review 3.)
-    const hidden = Boolean(message.blind) || (Array.isArray(message.whisper) && message.whisper.length > 0 && message.whisper.every((id) => game.users.get?.(id)?.isGM));
+    const hidden = Boolean(message.blind) || (Array.isArray(message.whisper) && message.whisper.length > 0 && message.whisper.every(isGMUser));
     if (context.type === "attack-roll" && strike) return lastStrikes.set(actor.uuid, { id: message.id, target: targetKey(context), weapon: weaponOf(context), weaponName: message.item?.name ?? null, outcome: context.outcome ?? null, damage: null, hidden, at: Date.now() });
     if (context.type === "damage-roll" && strike) {
         const last = lastStrikes.get(actor.uuid);
         const target = targetKey(context);
         const weapon = weaponOf(context);
         // (Same target and same weapon, both known — no guessing on a missing one.)
-        if (last && last.damage === null && target === last.target && weapon && weapon === last.weapon) { last.damage = Number(message.rolls?.[0]?.total) || 0; last.hidden ||= hidden; }
+        if (last && last.damage === null && target && target === last.target && weapon && weapon === last.weapon) { last.damage = Number(message.rolls?.[0]?.total) || 0; last.hidden ||= hidden; }
         else lastStrikes.delete(actor.uuid);
         return;
     }
@@ -179,9 +180,13 @@ async function postOffer({ actor, item, entry, roll, roller, target, targetDoc, 
 
 async function use(message, choice = null) {
     const data = message.flags[MODULE_ID][FLAG];
+    // (Batch 9: what it does is told only to those who saw the card — a GM-only card's receipt is the GMs'.)
+    const audience = (message.whisper ?? []).length && message.whisper.every(isGMUser) ? { whisper: gmIds() } : {};
     const actor = fromUuidSync(data.actor);
     const item = await fromUuid(data.item);
     const entry = data.after ? afterStrikeOf(sourceOf(item)) : offerOf(sourceOf(item));
+    // (Its Strike's message gone: no shared claim left to hold it to one use — not used.)
+    if (data.after && data.strike && !game.messages.get(data.strike)) { ui.notifications.warn(`${item?.name ?? "It"}: its Strike's message is gone.`); return { nothing: true, why: "its Strike's message is gone" }; }
     if (!actor?.isOwner || !item || !entry) return { retry: true };
     // (Its uses: reserved by the caller before this, scripts/settle.js itemUse.)
     const roll = data.roll;
@@ -194,7 +199,7 @@ async function use(message, choice = null) {
         const before = Number(hp?.value) || 0;
         const next = Math.min(Number(hp?.max) || Infinity, before + amount);
         await actor.update({ "system.attributes.hp.value": next });
-        return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>${escape(item.name)}</strong>: ${escape(actor.name)} regains ${next - before} Hit Points (half of ${roll.damage}).</p>` });
+        return ChatMessage.create({ ...audience, speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>${escape(item.name)}</strong>: ${escape(actor.name)} regains ${next - before} Hit Points (half of ${roll.damage}).</p>` });
     }
     if (does.kind === "check") {
         const dc = does.dc === "trigger" ? roll.dc : levelDC(target?.level);
@@ -229,13 +234,13 @@ async function use(message, choice = null) {
         const amount = tempHPFrom(entry, roll);
         const current = Number(actor.system?.attributes?.hp?.temp) || 0;
         if (amount > current) await actor.update({ "system.attributes.hp.temp": amount });
-        return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>${escape(item.name)}</strong>: ${escape(actor.name)} ${amount > current ? `gains ${amount} temporary Hit Points` : `keeps its ${current} temporary Hit Points (more than ${amount})`}.</p>${(entry.notes ?? []).map((note) => `<p>${escape(note)}</p>`).join("")}` });
+        return ChatMessage.create({ ...audience, speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>${escape(item.name)}</strong>: ${escape(actor.name)} ${amount > current ? `gains ${amount} temporary Hit Points` : `keeps its ${current} temporary Hit Points (more than ${amount})`}.</p>${(entry.notes ?? []).map((note) => `<p>${escape(note)}</p>`).join("")}` });
     }
     if (does.kind === "replace-d20") {
         const d20 = await new Roll("1d20").evaluate();
         const result = withD20(roll.total, roll.die ?? 0, d20.total, roll.dc);
         const words = { criticalSuccess: "a critical hit", success: "a hit", failure: "a miss", criticalFailure: "a critical miss" }[result.degree] ?? "for the GM to compare";
-        return d20.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escape(item.name)}</strong>: the ally's attack uses this d20 instead of its ${roll.die}: ${result.total}${roll.dc ? ` against ${roll.dc}` : ""}, ${words}.${(entry.notes ?? []).map((note) => `<br>${escape(note)}`).join("")}` });
+        return d20.toMessage({ ...audience, speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escape(item.name)}</strong>: the ally's attack uses this d20 instead of its ${roll.die}: ${result.total}${roll.dc ? ` against ${roll.dc}` : ""}, ${words}.${(entry.notes ?? []).map((note) => `<br>${escape(note)}`).join("")}` });
     }
     if (does.kind === "reroll") {
         const original = game.messages.get(roll.message);
@@ -248,14 +253,14 @@ async function use(message, choice = null) {
         if (!original) { ui.notifications.warn(`${item.name}: the damage roll's message is gone.`); return { retry: true }; }
         const again = await original.reroll();
         const higher = Math.max(Number(original.total) || 0, Number(again.total) || 0);
-        return again.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escape(item.name)}</strong>: the damage again, ${again.total} (it was ${original.total}): keep ${higher}.` });
+        return again.toMessage({ ...audience, speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escape(item.name)}</strong>: the damage again, ${again.total} (it was ${original.total}): keep ${higher}.` });
     }
     // (On the target, Sickening Bite's and Sly Disarm's: only from a client that can change it, the GM's if not the player's.)
     if ((does.kind === "condition" || does.who === "target") && !target) { ui.notifications.warn(`${item.name}: the roll had no target.`); return { retry: true }; }
     if ((does.kind === "condition" || does.who === "target") && !target.isOwner) { ui.notifications.warn(`${item.name}: ask the GM to press the button, as ${target.name} isn't yours.`); return { retry: true }; }
     if (does.kind === "condition") {
         await target.increaseCondition?.(does.slug, { value: does.value ?? 1 });
-        return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>${escape(item.name)}</strong>: ${escape(target.name)} is ${escape(does.slug)}${does.value ? ` ${does.value}` : ""}.</p>` });
+        return ChatMessage.create({ ...audience, speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>${escape(item.name)}</strong>: ${escape(target.name)} is ${escape(does.slug)}${does.value ? ` ${does.value}` : ""}.</p>` });
     }
     if (does.kind === "effect") {
         const rules = effectRulesFor(entry, roll);
@@ -296,7 +301,8 @@ function wire(message, html) {
             // (Once, decided by the active GM; refused, cancelled or nothing done gives it back — Astra's review 4.)
             // (One Strike's follow-up claimed once, on its attack message, whichever card asks; the item's use reserved before it's done and
             // given back when it isn't — Astra's batch-7 review 3–4.)
-            const anchor = data.after && data.strike ? game.messages.get(data.strike) ?? message : message;
+            const anchor = data.after && data.strike ? game.messages.get(data.strike) ?? null : message;
+            if (!anchor) { ui.notifications.warn("Its Strike's message is gone: it can't be used."); return; }
             const key = anchor === message ? "use" : `after-${String(data.item).split(".").pop()}`;
             const result = await settle(anchor, key, async () => {
                 const reserved = await itemUse(data.item, "reserve");
@@ -307,7 +313,6 @@ function wire(message, html) {
                 if ((done?.retry || done?.nothing) && !reserved.unlimited) await itemUse(data.item, "refund").catch(() => null);
                 return done;
             });
-            if (anchor !== message && (result?.refused === "done" || !result?.retry)) await message.update?.({ [`flags.${MODULE_ID}.settled.use`]: { status: "done" } }).catch(() => null);
             if (result?.retry || result?.refused === "pending" || result?.refused === "gone") for (const each of buttons) each.disabled = false;
             ui.chat?.updateMessage?.(message);
         } catch (error) { console.error(`${MODULE_ID} | reaction offer`, error); for (const each of buttons) each.disabled = false; }

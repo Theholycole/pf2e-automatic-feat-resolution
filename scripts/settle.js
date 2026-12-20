@@ -31,12 +31,19 @@ async function useStep({ itemUuid, op, userId } = {}) {
         const frequency = item.system?.frequency;
         if (!frequency || !Number.isFinite(Number(frequency.max))) return { ok: true, unlimited: true };
         const left = Number(frequency.value ?? frequency.max) || 0;
+        // (Batch 9: read back — a refused write grants nothing, a refund that didn't land is said.)
+        const now = () => Number(item.system?.frequency?.value ?? frequency.max) || 0;
         if (op === "reserve") {
             if (left <= 0) return { ok: false, why: "none left" };
             await item.update({ "system.frequency.value": left - 1 });
+            if (now() !== left - 1) return { ok: false, why: "its use couldn't be recorded" };
             return { ok: true };
         }
-        if (op === "refund") await item.update({ "system.frequency.value": Math.min(Number(frequency.max), left + 1) });
+        if (op === "refund") {
+            const back = Math.min(Number(frequency.max), left + 1);
+            await item.update({ "system.frequency.value": back });
+            if (now() !== back) { ui.notifications?.warn?.(`${item.name}: its use couldn't be given back; set it to ${back} by hand.`); return { ok: false, why: "refund failed" }; }
+        }
         return { ok: true };
     });
 }
@@ -48,7 +55,7 @@ export function itemUse(itemUuid, op) {
     return gm.query(QUERY, { use: true, itemUuid, op, userId: game.user.id });
 }
 
-async function step({ messageId, key, op, userId, token = null, name = null, why = null, use = false, itemUuid = null } = {}) {
+async function step({ messageId, key, op, userId, token = null, name = null, why = null, use = false, itemUuid = null, value = true } = {}) {
     if (use) return useStep({ itemUuid, op, userId });
     const message = game.messages.get(messageId);
     if (!message || typeof key !== "string" || !/^[\w:.-]{1,80}$/.test(key)) return { ok: false, why: "gone" };
@@ -64,7 +71,7 @@ async function step({ messageId, key, op, userId, token = null, name = null, why
         }
         // (Only the claim that's current.)
         if (now?.status !== "pending" || now.token !== token) return { ok: false, why: "stale" };
-        if (op === "step") { await message.update({ [`${path}.steps.${name}`]: true }); return { ok: true }; }
+        if (op === "step") { await message.update({ [`${path}.steps.${name}`]: value ?? true }); return { ok: true }; }
         if (op === "done") { await message.update({ [path]: { status: "done", by: userId, at: Date.now(), steps: now.steps ?? {} } }); return { ok: true }; }
         if (op === "void") { await message.update({ [path]: { status: "void", by: userId, at: Date.now(), why: why ?? null, steps: now.steps ?? {} } }); return { ok: true }; }
         if (op === "release") await message.update({ [path]: { status: "open", steps: now.steps ?? {} } });
@@ -87,7 +94,8 @@ export function progressOf({ messageId, key, token, steps = {} } = {}) {
     return {
         messageId, key, token, steps: finished,
         has: (name) => Boolean(finished[name]),
-        async did(name) { finished[name] = true; await ask(messageId, key, "step", { token, name }); }
+        get: (name) => finished[name],
+        async did(name, value = true) { finished[name] = value; await ask(messageId, key, "step", { token, name, value }); }
     };
 }
 
