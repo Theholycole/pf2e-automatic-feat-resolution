@@ -57,3 +57,33 @@ test("live removeConditions: both orders, and a pre-existing deafened stays", as
     await fire("tokenEnter", "A"); await fire("tokenExit", "A");
     assert.equal(deaf().length, 1, "the deafened from elsewhere stays");
 });
+
+// Astra's 418870e recheck: two linked tokens of one actor in silent A; the first leaving keeps deafened while the twin is in A; both orders.
+test("live: a same-actor twin still in the area keeps deafened; the last out drops it", async () => {
+    const items = new Map();
+    const actor = { uuid: "Actor.y", itemTypes: { get condition() { return [...items.values()]; } },
+        async createEmbeddedDocuments(_, list) { for (const data of list) items.set(`c${items.size}`, { id: `c${items.size}`, slug: data.slug, flags: data.flags }); },
+        async updateEmbeddedDocuments(_, list) { for (const change of list) items.get(change._id).flags["pf2e-automatic-feat-resolution"].senseArea = change["flags.pf2e-automatic-feat-resolution.senseArea"]; },
+        async deleteEmbeddedDocuments(_, ids) { for (const id of ids) items.delete(id); } };
+    const b = { uuid: "A2", type: "pf2e-automatic-feat-resolution.senses", disabled: false, system: { silent: true, deafens: true, conditions: [] } };
+    const inA = new Set();
+    const region = { behaviors: [b], tokens: { has: (doc) => inA.has(doc) } };
+    b.parent = region;
+    const scene = { regions: [region], tokens: [] };
+    const one = { id: "one", actor, parent: scene, actorLink: true }, two = { id: "two", actor, parent: scene, actorLink: true };
+    scene.tokens.push(one, two);
+    const Behavior = globalThis.CONFIG.RegionBehavior.dataModels["pf2e-automatic-feat-resolution.senses"];
+    const fire = async (name, doc) => {
+        if (name === "tokenEnter") inA.add(doc); else inA.delete(doc);
+        await Behavior.events[name].call(Object.assign(Object.create(b.system), b.system, { parent: b }), { data: { token: doc } });
+    };
+    const deaf = () => actor.itemTypes.condition.filter((item) => item.slug === "deafened").length;
+    for (const [first, second] of [[one, two], [two, one]]) {
+        await fire("tokenEnter", first); await fire("tokenEnter", second);
+        assert.equal(deaf(), 1);
+        await fire("tokenExit", first);
+        assert.equal(deaf(), 1, "the twin is still inside");
+        await fire("tokenExit", second);
+        assert.equal(deaf(), 0);
+    }
+});

@@ -4,9 +4,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 test("every Foundry script parses", () => {
     for (const file of readdirSync(new URL("../scripts/", import.meta.url)).filter((name) => name.endsWith(".js"))) {
-        assert.doesNotThrow(() => execFileSync(process.execPath, ["--check", new URL(`../scripts/${file}`, import.meta.url).pathname], { stdio: "pipe" }), file);
+        assert.doesNotThrow(() => execFileSync(process.execPath, ["--check", fileURLToPath(new URL(`../scripts/${file}`, import.meta.url))], { stdio: "pipe" }), file);
     }
 });

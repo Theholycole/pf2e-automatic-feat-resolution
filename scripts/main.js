@@ -183,6 +183,11 @@ async function cardForFeat(message) {
     // empty, never the GM's targets instead. A hidden token in range is still in it; the ability module's card keeps its name to the GM.)
     const sourceDoc = source?.document ?? source;
     if (area && sourceDoc?.parent?.tokens) return play(item, plan, sourceToken, new Set(pickArea(area, sourceDoc, { actor: item.actor }).map((doc) => doc.object ?? doc)));
+    // (Astra's 418870e recheck: an area with no token to measure from is refused and said, never the recorded or selected targets.)
+    if (area) {
+        ui.notifications?.warn?.(`${item.name}: place ${item.actor?.name ?? "the character"}'s token on the scene to find who is within ${area.within} feet; nothing was applied.`);
+        return;
+    }
     // ("You": a condition the feat puts on the character itself, Nanite Shroud's concealment; the loop, 2026-10-30.)
     if (/^you$/i.test(plan.targeting?.target ?? "") && source) return play(item, plan, sourceToken, new Set([source]));
     // ("You and your allies", Defiant Banner: the character with the GM's targets.)

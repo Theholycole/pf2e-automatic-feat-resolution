@@ -131,12 +131,23 @@ function stillIn(token, region) {
     const point = doc?.object?.center ?? token?.center;
     return point ? inside(region, point, doc?.elevation ?? 0) : false;
 }
+// (Astra's 418870e recheck: every token of the same actor counts — a linked twin still in this same area, or in another, keeps the
+// condition; it goes with the last one out.)
+function occupants(token) {
+    const doc = token?.document ?? token;
+    const actor = token?.actor ?? doc?.actor;
+    return [...(doc?.parent?.tokens ?? [doc])].filter((each) => each && (each === doc || (each.actor ?? null) === actor));
+}
 function otherAreas(token, behavior) {
-    const scene = (token?.document ?? token)?.parent;
+    const doc = token?.document ?? token;
+    const scene = doc?.parent;
+    const all = occupants(token);
     const others = [];
     for (const region of scene?.regions ?? []) {
         for (const each of region.behaviors ?? []) {
-            if (each.type !== BEHAVIOR || each.disabled || each.uuid === behavior.uuid || !stillIn(token, region)) continue;
+            if (each.type !== BEHAVIOR || each.disabled) continue;
+            const here = each.uuid === behavior.uuid ? all.filter((one) => one !== doc) : all;
+            if (!here.some((one) => stillIn(one, region))) continue;
             others.push({ uuid: each.uuid, silent: !!each.system.silent, deafens: each.system.deafens, conditions: [...(each.system.conditions ?? [])] });
         }
     }
@@ -150,7 +161,8 @@ async function removeConditions(token, behavior) {
         const held = fromArea(actor, behavior);
         if (!held.length) return;
         const { keep, drop } = handOver(held.map((item) => ({ id: item.id, slug: item.slug })), otherAreas(token, behavior));
-        if (keep.length) await actor.updateEmbeddedDocuments("Item", keep.map(({ id, to }) => ({ _id: id, [`flags.${MODULE_ID}.senseArea`]: to })));
+        const moved = keep.filter(({ to }) => to !== behavior.uuid);
+        if (moved.length) await actor.updateEmbeddedDocuments("Item", moved.map(({ id, to }) => ({ _id: id, [`flags.${MODULE_ID}.senseArea`]: to })));
         if (drop.length) await actor.deleteEmbeddedDocuments("Item", drop);
     });
 }

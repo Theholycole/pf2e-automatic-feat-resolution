@@ -71,3 +71,14 @@ test("offers, reminders, retaliation and skill actions measure with the shared h
         assert.doesNotMatch(text, /measurePath\(\[a\.center, b\.center\]\)|measurePath\(\[targetToken\.object\.center/, file);
     }
 });
+
+// Astra's 418870e recheck: an area feat with no token to measure from is refused with a notice, never the recorded or selected targets.
+test("main.js: an area with no measurable source returns after a notice, before the recorded targets", async () => {
+    const { readFileSync } = await import("node:fs");
+    const text = readFileSync(new URL("../scripts/main.js", import.meta.url), "utf8");
+    const at = text.indexOf("pickArea(area, sourceDoc");
+    const refuse = text.indexOf("if (area) {", at);
+    const recorded = text.indexOf("return play(item, plan, sourceToken, new Set(targets))", at);
+    assert.ok(at > 0 && refuse > at && recorded > refuse);
+    assert.match(text.slice(refuse, refuse + 300), /notifications\?\.warn[\s\S]*return;/);
+});

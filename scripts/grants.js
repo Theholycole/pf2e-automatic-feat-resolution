@@ -61,7 +61,7 @@ async function give(feat) {
                 const there = holder.items.find((item) => sourceOf(item) === grant.uuid);
                 if (there) {
                     const sources = sourcesOf(there);
-                    if (sources && !sources.some((each) => sameSource(each, me))) await there.update(flagFor([...sources, me]));
+                    if (sources && !sources.some((each) => sameSource(each, me))) await writeSources(there, [...sources, me], feat.name);
                     return;
                 }
                 const data = structuredClone(source);
@@ -83,11 +83,36 @@ async function give(feat) {
     }
 }
 
+// (Astra's 418870e recheck: a source write can be refused or throw — read back, and the GM told; the item's sources then come from the feats
+// actually on the actors, so a missed write never deletes an action another feat still gives.)
+async function writeSources(item, sources, label) {
+    try { await item.update(flagFor(sources)); } catch (error) { console.error(`${MODULE_ID} | grants`, error); }
+    const now = sourcesOf(item) ?? [];
+    const ok = sources.every((want) => now.some((each) => sameSource(each, want))) && now.length === sources.length;
+    if (!ok) ui.notifications?.warn?.(`${label}: couldn't record which feats give ${item.name}; it's kept, and checked again when one of them is removed.`);
+    return ok;
+}
+// The feats on these actors that give this item to this holder now (the one going excluded).
+function givingFeats(item, holder, actors, gone) {
+    const uuid = sourceOf(item);
+    const found = [];
+    for (const owner of actors) {
+        for (const feat of Array.from(owner?.items?.values?.() ?? owner?.items ?? []).filter((each) => ["feat", "background", "heritage"].includes(each.type))) {
+            if (gone && owner.id === gone.actor && feat.id === gone.item) continue;
+            const gives = grantsIn(feat).some((grant) => grant.uuid === uuid && (grant.who === "self" ? owner === holder : owner !== holder));
+            if (gives && !found.some((each) => sameSource(each, { actor: owner.id, item: feat.id }))) found.push({ actor: owner.id, item: feat.id });
+        }
+    }
+    return found;
+}
+
 async function release(holder, item, gone, extra = []) {
     const sources = sourcesOf(item);
     if (!sources) return;
-    const left = liveSources(sources, { without: gone, known: [holder, holder.parent?.actor].filter(Boolean).concat(extra) });
-    if (left.length) { if (left.length !== sources.length) await item.update(flagFor(left)); }
+    const known = [holder, holder.parent?.actor].filter(Boolean).concat(extra);
+    const left = liveSources(sources, { without: gone, known });
+    for (const each of givingFeats(item, holder, [...new Set(known)], gone)) if (!left.some((one) => sameSource(one, each))) left.push(each);
+    if (left.length) { if (left.length !== sources.length || !left.every((one) => sources.some((each) => sameSource(each, one)))) await writeSources(item, left, item.name); }
     else await holder.deleteEmbeddedDocuments("Item", [item.id]);
 }
 
@@ -97,7 +122,10 @@ async function takeAway(feat) {
     const gone = { actor: actor.id, item: feat.id };
     for (const holder of [actor, ...companionsOf(actor, { actors: [...game.actors], users: [...game.users] })]) {
         await serially(holder.uuid ?? holder.id, async () => {
-            for (const item of holder.items.filter((each) => sourcesOf(each)?.some((source) => sameSource(source, gone)))) await release(holder, item, gone, [actor]);
+            // (Also a module copy of an item this feat gives whose sources missed it — a refused write: reconciled the same way.)
+            const uuids = new Set(grantsIn(feat).map((grant) => grant.uuid));
+            const mine = (each) => { const sources = sourcesOf(each); return sources && (sources.some((source) => sameSource(source, gone)) || uuids.has(sourceOf(each))); };
+            for (const item of holder.items.filter(mine)) await release(holder, item, gone, [actor]);
         });
     }
 }

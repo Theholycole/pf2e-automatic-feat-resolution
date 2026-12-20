@@ -116,3 +116,21 @@ test("creation refused (nothing made): no source left behind, a later feat still
     await addFeat("Wizard Dedication");
     assert.equal(given().length, 1);
 });
+
+// Astra's 418870e recheck: the second feat's source write vetoed (null) or thrown → the shared action stays when the first feat goes, and
+// goes with the last.
+for (const how of ["veto", "throw"]) {
+    test(`second source write ${how}: the action stays while a giving feat remains, goes with the last; the GM is warned`, async () => {
+        await setup();
+        const warned = [];
+        globalThis.ui.notifications.warn = (text) => warned.push(text);
+        const minor = await addFeat("Minor Magic");
+        given()[0].update = how === "veto" ? async () => null : async () => { throw new Error("refused"); };
+        const wizard = await addFeat("Wizard Dedication");
+        assert.ok(warned.some((text) => /couldn't record/.test(text)));
+        await removeFeat(minor);
+        assert.equal(given().length, 1, "Wizard Dedication still gives it");
+        await removeFeat(wizard);
+        assert.equal(given().length, 0);
+    });
+}
