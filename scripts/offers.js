@@ -4,6 +4,7 @@
 
 import { REACTION_OFFERS, afterStrikeOf, doubled, effectRulesFor, levelDC, offerFits, offerOf, rollOf, tempHPFrom, withD20 } from "../src/plans/offers.js";
 import { applyFeatEffect } from "./effects.js";
+import { isSettled, settle } from "./settle.js";
 
 const MODULE_ID = "pf2e-automatic-feat-resolution";
 const FLAG = "offer";
@@ -19,6 +20,9 @@ const edgeDistance = (a, b) => {
     const sizes = ((Math.max(a.document.width, 1) - 1) + (Math.max(b.document.width, 1) - 1)) / 2;
     return Math.max(0, centers - sizes * canvas.grid.distance);
 };
+// (2026-12-20, Astra's Feat review 1: a creature the GM hid isn't named to players.)
+const nameOf = (doc, actor) => (doc && (doc.hidden ?? doc.document?.hidden) ? "an unseen creature" : escape(actor?.name ?? doc?.name ?? ""));
+const gmIds = () => game.users.filter((user) => user.isGM).map((user) => user.id);
 const reachOf = (actor) => Number(actor?.getReach?.({ action: "attack" })) || 5;
 
 // Damage by type in a PF2e damage roll message: { mental: 7, … }.
@@ -30,15 +34,24 @@ function damageTotals(message) {
 
 // Each character's last Strike, on the active GM's client: { target, outcome, damage, at } (round 108).
 const lastStrikes = new Map();
+// (2026-12-20, Astra's Feat review 8: the damage only when it's that Strike's — same target, same weapon —, and any other check the
+// character makes in between (a Trip) ends it: no stale Strike to follow.)
+const weaponOf = (context) => context.item?.id ?? context.item?.uuid ?? (context.options ?? []).find((option) => option.startsWith("item:id:")) ?? null;
+const targetKey = (context) => context.target?.token ?? context.target?.actor ?? null;
 function noteStrike(message, context) {
     const actor = message.actor;
     if (actor?.type !== "character") return;
     const strike = (context.options ?? []).includes("action:strike") || (context.domains ?? []).some((domain) => /strike/.test(domain));
-    if (context.type === "attack-roll" && strike) lastStrikes.set(actor.uuid, { target: context.target?.token ?? context.target?.actor ?? null, outcome: context.outcome ?? null, damage: null, at: Date.now() });
+    if (context.type === "attack-roll" && strike) return lastStrikes.set(actor.uuid, { target: targetKey(context), weapon: weaponOf(context), outcome: context.outcome ?? null, damage: null, at: Date.now() });
     if (context.type === "damage-roll" && strike) {
         const last = lastStrikes.get(actor.uuid);
-        if (last) last.damage = Number(message.rolls?.[0]?.total) || 0;
+        const target = targetKey(context);
+        const weapon = weaponOf(context);
+        if (last && last.damage === null && (!target || !last.target || target === last.target) && (!weapon || !last.weapon || weapon === last.weapon)) last.damage = Number(message.rolls?.[0]?.total) || 0;
+        else lastStrikes.delete(actor.uuid);
+        return;
     }
+    if (["attack-roll", "skill-check", "spell-attack-roll"].includes(context.type)) lastStrikes.delete(actor.uuid);
 }
 
 // A feat posted that follows its last Strike: its card, or false when it isn't one.
@@ -64,11 +77,11 @@ export async function afterStrikeCard(item) {
             return true;
         }
         buttons = `<button type="button" data-action="${MODULE_ID}-offer">Regain ${Math.floor(last.damage / 2)} Hit Points</button>`;
-    } else buttons = entry.does.actions.map((action) => `<button type="button" data-action="${MODULE_ID}-offer" data-choice="${action}">${action[0].toUpperCase()}${action.slice(1)}${target ? ` ${escape(target.name)}` : ""}</button>`).join(" ");
+    } else buttons = entry.does.actions.map((action) => `<button type="button" data-action="${MODULE_ID}-offer" data-choice="${action}">${action[0].toUpperCase()}${action.slice(1)}${target ? ` ${nameOf(targetDoc, target)}` : ""}</button>`).join(" ");
     await ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor }),
         whisper: owners,
-        content: `<p><strong>${escape(actor.name)}</strong>: ${escape(item.name)} after your Strike${target ? ` on ${escape(target.name)}` : ""}${last.damage ? ` (${last.damage} damage)` : ""}.</p>${notes}<p>${buttons}</p>`,
+        content: `<p><strong>${escape(actor.name)}</strong>: ${escape(item.name)} after your Strike${target ? ` on ${nameOf(targetDoc, target)}` : ""}${last.damage ? ` (${last.damage} damage)` : ""}.</p>${notes}<p>${buttons}</p>`,
         flags: { [MODULE_ID]: { [FLAG]: { actor: actor.uuid, item: item.uuid, roll, target: targetDoc?.uuid ?? null, after: true } } }
     });
     return true;
@@ -98,31 +111,35 @@ export async function onOfferMessage(message) {
         const untrainedIn = (skill) => Number(actor.skills?.[skill]?.rank ?? 0) === 0;
         const distance = !token || !rollerToken ? Infinity : (edgeDistance(token, rollerToken) ?? Infinity);
         const inReach = distance <= reachOf(actor);
+        const targetToken = targetDoc?.object ?? null;
+        const targetInReach = Boolean(token && targetToken) && (edgeDistance(token, targetToken) ?? Infinity) <= reachOf(actor);
         for (const { item, entry } of offersOf(actor)) {
-            if (!offerFits(entry, roll, { who, untrainedIn, hasTarget: Boolean(target), inReach, distance })) continue;
-            await postOffer({ actor, item, entry, roll, roller, target, targetDoc });
+            if (!offerFits(entry, roll, { who, untrainedIn, hasTarget: Boolean(target), inReach, targetInReach, distance })) continue;
+            // (No uses left now — Cat's Luck at 0 —: not offered. Astra's review 7.)
+            if (!usesLeft(item)) continue;
+            await postOffer({ actor, item, entry, roll, roller, target, targetDoc, secret: Boolean(message.blind) });
         }
     }
 }
 
-function triggerWords(entry, roll, roller, actor, target) {
+function triggerWords(entry, roll, roller, actor, target, targetDoc = null) {
     const whose = roller === actor ? "Your" : `${escape(roller.name)}'s`;
     if (roll.roll === "damage-roll") return entry.on.damageType ? `${whose} damage roll has ${roll.damage[entry.on.damageType]} ${entry.on.damageType} damage.` : `${whose} ${roll.ranged ? "ranged " : ""}damage roll is ${roll.total}.`;
-    if (roll.roll === "attack-roll") return `${whose} ${roll.ranged ? "ranged " : ""}attack${target ? ` on ${escape(target.name)}` : ""} ${roll.outcome === "criticalFailure" ? "critically misses" : roll.outcome === "failure" ? "misses" : roll.outcome === "criticalSuccess" ? "critically hits" : "hits"} (${roll.total}${roll.dc ? ` against ${roll.dc}` : ""}).`;
+    if (roll.roll === "attack-roll") return `${whose} ${roll.ranged ? "ranged " : ""}attack${target ? ` on ${nameOf(targetDoc, target)}` : ""} ${roll.outcome === "criticalFailure" ? "critically misses" : roll.outcome === "failure" ? "misses" : roll.outcome === "criticalSuccess" ? "critically hits" : "hits"} (${roll.total}${roll.dc ? ` against ${roll.dc}` : ""}).`;
     const degree = { criticalSuccess: "critically succeeds", success: "succeeds", failure: "fails", criticalFailure: "critically fails" }[roll.outcome] ?? roll.outcome;
     if (roll.roll === "saving-throw") return `${whose} ${roll.save ? roll.save[0].toUpperCase() + roll.save.slice(1) + " " : ""}save ${degree}.`;
     const skill = roll.skill ? roll.skill[0].toUpperCase() + roll.skill.slice(1) : "skill";
-    return `${whose} ${skill} check${roll.action ? ` (${roll.action.replace(/-/g, " ")})` : ""}${target ? ` against ${escape(target.name)}` : ""} ${degree}.`;
+    return `${whose} ${skill} check${roll.action ? ` (${roll.action.replace(/-/g, " ")})` : ""}${target ? ` against ${nameOf(targetDoc, target)}` : ""} ${degree}.`;
 }
 
-function buttonLabel(entry, roll, target) {
+function buttonLabel(entry, roll, target, targetDoc = null) {
     const does = entry.does;
     if (does.kind === "check") {
         const dc = does.dc === "trigger" ? roll.dc : levelDC(target?.level);
         const name = does.statistic.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
         return `Roll ${name}${dc ? ` (DC ${dc})` : ""}`;
     }
-    if (does.kind === "same-action") return `${(does.action ?? roll.action ?? "Action").replace(/-/g, " ").replace(/^./, (letter) => letter.toUpperCase())} ${escape(target?.name ?? "")}`.trim();
+    if (does.kind === "same-action") return `${(does.action ?? roll.action ?? "Action").replace(/-/g, " ").replace(/^./, (letter) => letter.toUpperCase())} ${target ? nameOf(targetDoc, target) : ""}`.trim();
     if (does.kind === "temp-hp") return `Gain ${tempHPFrom(entry, roll)} temporary Hit Points`;
     if (does.kind === "replace-d20") return "Roll a d20 for it";
     if (does.kind === "reroll-damage") return "Roll the damage again";
@@ -130,13 +147,25 @@ function buttonLabel(entry, roll, target) {
     return "Use it";
 }
 
-async function postOffer({ actor, item, entry, roll, roller, target, targetDoc }) {
-    const owners = game.users.filter((user) => user.isGM || actor.testUserPermission(user, "OWNER")).map((user) => user.id);
+// The item's own frequency: uses left (none counted: always), and one used, once, when it's used (scripts/settle.js decides once).
+const usesLeft = (item) => { const frequency = item?.system?.frequency; return !frequency || !Number.isFinite(Number(frequency.max)) || (Number(frequency.value ?? frequency.max) || 0) > 0; };
+async function spendUse(item) {
+    const frequency = item?.system?.frequency;
+    if (!frequency || !Number.isFinite(Number(frequency.max)) || !item.isOwner) return;
+    await item.update({ "system.frequency.value": Math.max(0, (Number(frequency.value ?? frequency.max) || 0) - 1) });
+}
+
+// (Its own action type: a free action isn't called a reaction — Astra's review 7.)
+const actionWords = (item) => ({ reaction: " (reaction)", free: " (free action)", action: "" })[item.system?.actionType?.value] ?? "";
+
+async function postOffer({ actor, item, entry, roll, roller, target, targetDoc, secret = false }) {
+    // (From a blind roll: the GMs only, who can use it for the player — its total and DC are theirs.)
+    const owners = secret ? gmIds() : game.users.filter((user) => user.isGM || actor.testUserPermission(user, "OWNER")).map((user) => user.id);
     const notes = (entry.notes ?? []).map((note) => `<p>${escape(note)}</p>`).join("");
     await ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor }),
         whisper: owners,
-        content: `<p><strong>${escape(actor.name)}</strong>: ${triggerWords(entry, roll, roller, actor, target)} You can use @UUID[${item.uuid}]{${escape(item.name)}}${item.system?.actionType?.value === "passive" ? "" : " (reaction)"}.</p>${notes}<p><button type="button" data-action="${MODULE_ID}-offer">${buttonLabel(entry, roll, target)}</button></p>`,
+        content: `<p><strong>${escape(actor.name)}</strong>: ${triggerWords(entry, roll, roller, actor, target, targetDoc)} You can use @UUID[${item.uuid}]{${escape(item.name)}}${actionWords(item)}.${secret ? " (A blind roll: shown to the GMs only.)" : ""}</p>${notes}<p><button type="button" data-action="${MODULE_ID}-offer">${buttonLabel(entry, roll, target, targetDoc)}</button></p>`,
         flags: { [MODULE_ID]: { [FLAG]: { actor: actor.uuid, item: item.uuid, roll, target: targetDoc?.uuid ?? target?.uuid ?? null } } }
     });
 }
@@ -146,7 +175,8 @@ async function use(message, choice = null) {
     const actor = fromUuidSync(data.actor);
     const item = await fromUuid(data.item);
     const entry = data.after ? afterStrikeOf(sourceOf(item)) : offerOf(sourceOf(item));
-    if (!actor?.isOwner || !item || !entry) return;
+    if (!actor?.isOwner || !item || !entry) return { retry: true };
+    if (!usesLeft(item)) { ui.notifications.warn(`${item.name}: no uses left.`); return { nothing: true }; }
     const roll = data.roll;
     const targetDoc = data.target ? fromUuidSync(data.target) : null;
     const target = targetDoc?.actor ?? targetDoc ?? null;
@@ -162,11 +192,14 @@ async function use(message, choice = null) {
     if (does.kind === "check") {
         const dc = does.dc === "trigger" ? roll.dc : levelDC(target?.level);
         const statistic = actor.getStatistic?.(does.statistic) ?? actor.skills?.[does.statistic];
-        if (!statistic) return ui.notifications.warn(`${item.name}: ${actor.name} has no ${does.statistic.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ")} to roll.`);
-        return statistic.roll({ ...(dc ? { dc: { value: dc } } : {}), extraRollOptions: [`origin:item:slug:${item.slug}`], label: `${item.name}: ${statistic.label}` });
+        if (!statistic) { ui.notifications.warn(`${item.name}: ${actor.name} has no ${does.statistic.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ")} to roll.`); return { retry: true }; }
+        // (A roll called off in its dialog: the card stays usable.)
+        return (await statistic.roll({ ...(dc ? { dc: { value: dc } } : {}), extraRollOptions: [`origin:item:slug:${item.slug}`], label: `${item.name}: ${statistic.label}` })) ?? { retry: true };
     }
     if (does.kind === "choose-action") roll.action = choice;
     if (does.kind === "same-action" && does.action) roll.action = does.action;
+    // (The triggering target gone since: nothing done, said — Astra's review 8.)
+    if ((does.kind === "same-action" || does.kind === "choose-action") && data.target && !targetDoc) { ui.notifications.warn(`${item.name}: the target isn't there any more.`); return { nothing: true }; }
     if (does.kind === "same-action" || does.kind === "choose-action") {
         // (The triggering target, targeted for this user, as PF2e's action reads the user's targets.)
         const token = targetDoc?.object ?? null;
@@ -174,7 +207,8 @@ async function use(message, choice = null) {
         const action = game.pf2e?.actions?.get?.(roll.action) ?? game.pf2e?.actions?.[roll.action];
         if (typeof action?.use === "function") return action.use({ actors: [actor] });
         if (typeof action === "function") return action({ actors: [actor] });
-        return ui.notifications.warn(`${item.name}: PF2e's ${roll.action} wasn't found.`);
+        ui.notifications.warn(`${item.name}: PF2e's ${roll.action} wasn't found.`);
+        return { retry: true };
     }
     if (does.kind === "temp-hp") {
         const amount = tempHPFrom(entry, roll);
@@ -190,20 +224,20 @@ async function use(message, choice = null) {
     }
     if (does.kind === "reroll") {
         const original = game.messages.get(roll.message);
-        if (!original) return ui.notifications.warn(`${item.name}: the roll's message is gone.`);
-        if (!original.actor?.isOwner) return ui.notifications.warn(`${item.name}: ask the GM to press the button, as ${original.actor?.name ?? "the roller"} isn't yours.`);
+        if (!original) { ui.notifications.warn(`${item.name}: the roll's message is gone.`); return { retry: true }; }
+        if (!original.actor?.isOwner) { ui.notifications.warn(`${item.name}: ask the GM to press the button, as ${original.actor?.name ?? "the roller"} isn't yours.`); return { retry: true }; }
         return game.pf2e?.Check?.rerollFromMessage?.(original, does.keep ? { keep: does.keep } : {});
     }
     if (does.kind === "reroll-damage") {
         const original = game.messages.get(roll.message)?.rolls?.[0];
-        if (!original) return ui.notifications.warn(`${item.name}: the damage roll's message is gone.`);
+        if (!original) { ui.notifications.warn(`${item.name}: the damage roll's message is gone.`); return { retry: true }; }
         const again = await original.reroll();
         const higher = Math.max(Number(original.total) || 0, Number(again.total) || 0);
         return again.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escape(item.name)}</strong>: the damage again, ${again.total} (it was ${original.total}): keep ${higher}.` });
     }
     // (On the target, Sickening Bite's and Sly Disarm's: only from a client that can change it, the GM's if not the player's.)
-    if ((does.kind === "condition" || does.who === "target") && !target) return ui.notifications.warn(`${item.name}: the roll had no target.`);
-    if ((does.kind === "condition" || does.who === "target") && !target.isOwner) return ui.notifications.warn(`${item.name}: ask the GM to press the button, as ${target.name} isn't yours.`);
+    if ((does.kind === "condition" || does.who === "target") && !target) { ui.notifications.warn(`${item.name}: the roll had no target.`); return { retry: true }; }
+    if ((does.kind === "condition" || does.who === "target") && !target.isOwner) { ui.notifications.warn(`${item.name}: ask the GM to press the button, as ${target.name} isn't yours.`); return { retry: true }; }
     if (does.kind === "condition") {
         await target.increaseCondition?.(does.slug, { value: does.value ?? 1 });
         return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>${escape(item.name)}</strong>: ${escape(target.name)} is ${escape(does.slug)}${does.value ? ` ${does.value}` : ""}.</p>` });
@@ -231,7 +265,7 @@ function wire(message, html) {
     const buttons = [...(html.querySelectorAll?.(`[data-action="${MODULE_ID}-offer"]`) ?? [])];
     if (!buttons.length) return;
     const actor = fromUuidSync(data.actor);
-    if (usedOn(actor, message)) {
+    if (usedOn(actor, message) || isSettled(message, "use")) {
         for (const button of buttons) {
             button.disabled = true;
             button.textContent = `${button.textContent} (used)`;
@@ -243,8 +277,13 @@ function wire(message, html) {
         if (button.disabled) return;
         for (const each of buttons) each.disabled = true;
         try {
-            await use(message, button.dataset.choice ?? null);
-            if (actor?.isOwner) await actor.setFlag(MODULE_ID, USED, { [message.id]: true });
+            // (Once, decided by the active GM; refused, cancelled or nothing done gives it back — Astra's review 4.)
+            const result = await settle(message, "use", async () => {
+                const done = await use(message, button.dataset.choice ?? null);
+                if (!done?.retry && !done?.nothing) await spendUse(await fromUuid(data.item).catch(() => null));
+                return done;
+            });
+            if (result?.retry || result?.refused === "pending" || result?.refused === "gone") for (const each of buttons) each.disabled = false;
             ui.chat?.updateMessage?.(message);
         } catch (error) { console.error(`${MODULE_ID} | reaction offer`, error); for (const each of buttons) each.disabled = false; }
     });

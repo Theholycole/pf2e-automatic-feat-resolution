@@ -779,9 +779,10 @@ test("round 106: reaction offers fit their triggering rolls", async () => {
     assert.ok(offerFits(byName("Furious Outburst"), check("diplomacy", "failure", "make-an-impression"), { who: "ally" }));
     assert.ok(!offerFits(byName("Furious Outburst"), check("diplomacy", "success", "make-an-impression"), { who: "ally" }));
     assert.ok(!offerFits(byName("Furious Outburst"), check("diplomacy", "failure", "request"), { who: "self" }));
-    assert.ok(offerFits(byName("Repeat Lesson"), check("athletics", "criticalFailure", "trip"), { who: "ally", hasTarget: true, inReach: true }));
-    assert.ok(!offerFits(byName("Repeat Lesson"), check("athletics", "failure", "trip"), { who: "self", hasTarget: true, inReach: true }));
-    assert.ok(!offerFits(byName("Repeat Lesson"), check("athletics", "failure", "trip"), { who: "ally", hasTarget: true, inReach: false }));
+    // (2026-12-20: the target in the character's reach, not the student — Astra's Feat review 8.)
+    assert.ok(offerFits(byName("Repeat Lesson"), check("athletics", "criticalFailure", "trip"), { who: "ally", hasTarget: true, targetInReach: true }));
+    assert.ok(!offerFits(byName("Repeat Lesson"), check("athletics", "failure", "trip"), { who: "self", hasTarget: true, targetInReach: true }));
+    assert.ok(!offerFits(byName("Repeat Lesson"), check("athletics", "failure", "trip"), { who: "ally", hasTarget: true, inReach: true, targetInReach: false }));
     assert.ok(offerFits(byName("Watch and Learn"), check("stealth", "success"), { who: "ally", untrainedIn: () => true }));
     assert.ok(!offerFits(byName("Watch and Learn"), check("stealth", "success"), { who: "ally", untrainedIn: () => false }));
     assert.equal(effectRulesFor(byName("Watch and Learn"), check("stealth", "success"))[0].selector, "stealth");

@@ -22,6 +22,7 @@ import { actingItem, findMaster } from "../src/compiler/companion.js";
 import { fallEases, temperatureProtections, weatherIgnores } from "../src/plans/environment.js";
 import { afterStrikeCard, onOfferMessage, registerOffers } from "./offers.js";
 import { registerWorkbench } from "./workbench.js";
+import { registerSettle } from "./settle.js";
 import { registerSkillActions } from "./skill-actions.js";
 import { assessmentCard } from "./assessment.js";
 import { onConditionGained, onConditionLost, onFalling, onFell, onFoeAction, onForeignSpell, onJoinEncounter, onOwnUse, onSaveAsked, onTokenMoved, onRollMessage, onTurnChange, registerReminderSetting, tokenCenter } from "./reminders.js";
@@ -287,6 +288,7 @@ function warnOnce() {
 Hooks.once("init", () => {
     registerSetting();
     registerReminderSetting();
+    registerSettle();
     registerOffers();
     // (Round 109: PF2e Workbench's Basic Action Macro window and its Treat Wounds and Battle Medicine heals.)
     registerWorkbench({ compileItem });

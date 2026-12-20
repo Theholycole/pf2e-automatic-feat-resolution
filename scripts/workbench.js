@@ -5,6 +5,7 @@
 // - Workbench's Treat Wounds and Battle Medicine heal message: a card whose button applies the heal and the patient's immunity.
 
 import { actLinks } from "../src/compiler/act-links.js";
+import { isSettled, settle } from "./settle.js";
 
 const MODULE_ID = "pf2e-automatic-feat-resolution";
 const WORKBENCH = "xdy-pf2e-workbench";
@@ -85,32 +86,51 @@ async function onHealMessage(message) {
     });
 }
 
-async function applyHeal(message, button) {
+// (2026-12-20, Astra's Feat review 3: once per roll, settled by the active GM — not per immunity, which can be removed; a healer who
+// doesn't own the patient has the active GM apply it; the patient already immune to this healer's Battle Medicine or Treat Wounds gets none.)
+const HEAL_QUERY = `${MODULE_ID}.wbHeal`;
+async function applyHeal(message) {
     const data = message.flags[MODULE_ID].wbHeal;
     const patient = fromUuidSync(data.token)?.actor;
-    if (!patient) return;
-    button.disabled = true;
+    if (!patient) { ui.notifications.warn("The patient isn't there any more."); return { retry: true }; }
+    if (!patient.isOwner) {
+        const gm = game.users.activeGM;
+        const healer = data.healer ? fromUuidSync(data.healer) : null;
+        if (!gm?.query || gm.isSelf || !healer?.isOwner) { ui.notifications.warn("Only the GM or the patient's owner can apply it."); return { retry: true }; }
+        return (await gm.query(HEAL_QUERY, { messageId: message.id, userId: game.user.id })) ?? { retry: true };
+    }
+    return healNow(message, data, patient);
+}
+async function onHealQuery({ messageId, userId } = {}) {
+    const message = game.messages.get(messageId);
+    const data = message?.flags?.[MODULE_ID]?.wbHeal;
+    const user = game.users.get(userId);
+    const healer = data?.healer ? fromUuidSync(data.healer) : null;
+    const patient = data ? fromUuidSync(data.token)?.actor : null;
+    if (!data || !patient || !user || !healer?.testUserPermission?.(user, "OWNER")) return { retry: true };
+    return healNow(message, data, patient);
+}
+async function healNow(message, data, patient) {
+    const what = data.battle ? "Battle Medicine" : "Treat Wounds";
+    const immune = (patient.itemTypes?.effect ?? []).some((effect) => effect.flags?.[MODULE_ID]?.immunity?.what === what && effect.flags[MODULE_ID].immunity.healer === data.healer && effect.flags[MODULE_ID].source !== message.id);
+    if (immune) { ui.notifications.warn(`${patient.name} is immune to this ${what} now.`); return { nothing: true }; }
     const hp = patient.system?.attributes?.hp;
     const before = Number(hp?.value) || 0;
     const next = Math.min(Number(hp?.max) || Infinity, before + data.healing);
-    // (Only a client that owns the patient can change it: the GM's, or the patient's owner's.)
-    if (!patient.isOwner) {
-        button.disabled = false;
-        return ui.notifications.warn("Only the GM or the patient's owner can apply it.");
-    }
     await patient.update({ "system.attributes.hp.value": next });
     const healer = data.healer ? fromUuidSync(data.healer) : null;
-    const what = data.battle ? "Battle Medicine" : "Treat Wounds";
     await patient.createEmbeddedDocuments("Item", [{
         name: `Effect: ${what} Immunity${healer ? ` (${healer.name})` : ""}`, type: "effect", img: data.battle ? "icons/svg/regen.svg" : "icons/svg/heal.svg",
         flags: { [MODULE_ID]: { immunity: { what, healer: data.healer }, source: message.id } },
         system: { description: { value: `<p>Immune to ${escape(healer?.name ?? "the healer")}'s ${what}.</p>` }, duration: { value: 1, unit: data.battle ? "days" : "hours", expiry: "turn-start", sustained: false }, start: { value: game.time.worldTime }, rules: [], tokenIcon: { show: true } }
     }]);
     await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: healer ?? undefined }), content: `<p><strong>${what}</strong>: ${escape(patient.name)} regains ${next - before} Hit Points (${next}/${hp?.max}).</p>` });
+    return { healed: next - before };
 }
 
 export function registerWorkbench({ compileItem }) {
     compile = compileItem;
+    if (globalThis.CONFIG?.queries) CONFIG.queries[HEAL_QUERY] = onHealQuery;
     Hooks.on("renderApplicationV2", (application, element) => {
         if (application?.id === WINDOW || application?.options?.id === WINDOW) inject(application, element);
     });
@@ -124,10 +144,16 @@ export function registerWorkbench({ compileItem }) {
         if (!message.flags?.[MODULE_ID]?.wbHeal) return;
         const button = html.querySelector?.(`[data-action="${MODULE_ID}-wb-heal"]`);
         const patient = fromUuidSync(message.flags[MODULE_ID].wbHeal.token)?.actor;
-        if (button && patient?.itemTypes?.effect?.some((effect) => effect.flags?.[MODULE_ID]?.immunity && effect.flags[MODULE_ID].source === message.id)) button.disabled = true;
+        if (button && (isSettled(message, "heal") || patient?.itemTypes?.effect?.some((effect) => effect.flags?.[MODULE_ID]?.immunity && effect.flags[MODULE_ID].source === message.id))) {
+            button.disabled = true;
+            return;
+        }
         button?.addEventListener("click", (event) => {
             event.preventDefault();
-            applyHeal(message, button).catch((error) => { console.error(`${MODULE_ID} | Workbench heal`, error); button.disabled = false; });
+            button.disabled = true;
+            settle(message, "heal", () => applyHeal(message))
+                .then((result) => { if (result?.retry || result?.refused === "pending" || result?.refused === "gone") button.disabled = false; })
+                .catch((error) => { console.error(`${MODULE_ID} | Workbench heal`, error); button.disabled = false; });
         });
     });
 }

@@ -49,7 +49,7 @@ export const REACTION_OFFERS = [
     },
     {
         uuid: pf2e("5RbVfudZQrlHjIVh"), name: "Repeat Lesson",
-        on: { roll: "skill-check", by: "ally", skills: ["athletics"], actions: ["disarm", "grapple", "reposition", "shove", "trip"], outcomes: ["failure", "criticalFailure"], target: true, targetWithin: "reach" },
+        on: { roll: "skill-check", by: "ally", skills: ["athletics"], actions: ["disarm", "grapple", "reposition", "shove", "trip"], outcomes: ["failure", "criticalFailure"], target: true, targetWithin: "target-reach" },
         does: { kind: "same-action" },
         notes: ["Your student's failed action. You must meet its requirements."]
     },
@@ -113,7 +113,7 @@ export const REACTION_OFFERS = [
     },
     {
         uuid: pf2e("zodscjgydZRUSOLO"), name: "Focus Ally",
-        on: { roll: "saving-throw", by: "ally", outcomes: ["failure"], traits: ["incapacitation"], targetWithin: "reach" },
+        on: { roll: "saving-throw", by: "ally", outcomes: ["failure"], traits: ["incapacitation"], within: 5 },
         does: { kind: "reroll" },
         notes: ["Only an adjacent ally. It must take the second result. The GM presses the button when the save isn't yours."]
     },
@@ -182,7 +182,9 @@ const SKILLS = new Set(["acrobatics", "arcana", "athletics", "crafting", "decept
 // Whether the entry's trigger is this roll. who: "self" (the character rolled it) or "ally" (an ally did). untrained: the character's rank in
 // the roll's skill is 0. hasTarget: the roll had a target; inReach: the roller is in the character's reach (for targetWithin "reach").
 // distance: feet between the character and the roller (for within).
-export function offerFits(entry, roll, { who, untrainedIn = () => false, hasTarget = false, inReach = true, distance = Infinity } = {}) {
+// (2026-12-20, Astra's Feat review 8: targetWithin "target-reach" — the triggering target in the character's reach, Repeat Lesson's —, not
+// the roller; Focus Ally's adjacent ally, within 5 feet.)
+export function offerFits(entry, roll, { who, untrainedIn = () => false, hasTarget = false, inReach = true, targetInReach = false, distance = Infinity } = {}) {
     const on = entry?.on;
     if (!on || !roll || ![].concat(on.roll).includes(roll.roll)) return false;
     if (!(on.by === who || (on.by === "self-or-ally" && ["self", "ally"].includes(who)))) return false;
@@ -198,6 +200,7 @@ export function offerFits(entry, roll, { who, untrainedIn = () => false, hasTarg
     if (on.outcomes && !on.outcomes.includes(roll.outcome)) return false;
     if (on.target && !hasTarget) return false;
     if (on.targetWithin === "reach" && !inReach) return false;
+    if (on.targetWithin === "target-reach" && !targetInReach) return false;
     if (on.within && !(distance <= on.within)) return false;
     if (entry.untrained && !untrainedIn(roll.skill)) return false;
     return true;

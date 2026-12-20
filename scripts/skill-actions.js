@@ -2,6 +2,7 @@
 // Disease, Hide, Sneak or Seek (or Point Out's action), the active GM's client whispers the actor's owners and the GM a card saying what the
 // degree does, with an Apply button: dying or bleeding ended, the save bonus Effect, hidden or undetected.
 
+import { isSettled, settle } from "./settle.js";
 import { afterAttack, commonCondition, degreeAgainst, recountStealth, senseAttribute, specialSenses, treatmentDC, firstAidResult, seekState, senseCap, skillActionOf, stealthByObserver, treatmentBonus } from "../src/plans/skill-actions.js";
 
 const MODULE_ID = "pf2e-automatic-feat-resolution";
@@ -36,6 +37,9 @@ export async function onSkillActionMessage(message) {
     if (!found) return;
     const actor = message.actor;
     if (!actor) return;
+    // (2026-12-20, Astra's Feat review 1: a blind roll's card — its total, the DCs, the degree, the senses — goes to the GMs only.)
+    const gmOnly = Boolean(message.blind);
+    const whisperTo = (content, data, options = {}) => whisper(actor, content, data, { gmOnly: gmOnly || options.gmOnly });
     const outcome = context?.outcome ?? null;
     const total = Number(message.rolls?.[0]?.total);
     const die = Number(message.rolls?.[0]?.dice?.find((each) => each.faces === 20)?.total) || null;
@@ -55,7 +59,7 @@ export async function onSkillActionMessage(message) {
         const result = firstAidResult(found.variant, degree);
         if (!result.dying && !result.bleed) return;
         const words = result.dying === "remove" ? `${escape(target.name)} is no longer dying: wounded 1 more, and still unconscious at 0 Hit Points.` : result.dying === "+1" ? `${escape(target.name)}'s dying value rises by 1.` : result.bleed === "remove" ? `${escape(target.name)}'s persistent bleed ends.` : `${escape(target.name)} takes its persistent bleed damage.`;
-        return whisper(actor, `<p><strong>Administer First Aid</strong> (${total} against DC ${dc}, ${DEGREE_WORDS[degree]}): ${words}</p>${button()}`, { kind: "first-aid", target: targetUuid, result });
+        return whisperTo(`<p><strong>Administer First Aid</strong> (${total} against DC ${dc}, ${DEGREE_WORDS[degree]}): ${words}</p>${button()}`, { kind: "first-aid", target: targetUuid, result });
     }
     if (found.slug === "treat-poison" || found.slug === "treat-disease") {
         if (!target) return;
@@ -63,10 +67,10 @@ export async function onSkillActionMessage(message) {
         const degree = degreeFor(dc);
         const name = found.slug === "treat-poison" ? "Treat Poison" : "Treat Disease";
         // (No affliction on the patient to read its DC from: the GM picks the degree.)
-        if (!degree) return whisper(actor, `<p><strong>${name}</strong>: ${total}. No ${found.slug === "treat-poison" ? "poison" : "disease"} with a DC was found on ${escape(target.name)}; pick the result.</p><p>${["criticalSuccess", "success", "criticalFailure"].map((each) => `<button type="button" data-action="${MODULE_ID}-skill" data-degree="${each}">${DEGREE_WORDS[each]}</button>`).join(" ")}</p>`, { kind: "treatment", target: targetUuid, slug: found.slug, outcome: null }, { gmOnly: true });
+        if (!degree) return whisperTo(`<p><strong>${name}</strong>: ${total}. No ${found.slug === "treat-poison" ? "poison" : "disease"} with a DC was found on ${escape(target.name)}; pick the result.</p><p>${["criticalSuccess", "success", "criticalFailure"].map((each) => `<button type="button" data-action="${MODULE_ID}-skill" data-degree="${each}">${DEGREE_WORDS[each]}</button>`).join(" ")}</p>`, { kind: "treatment", target: targetUuid, slug: found.slug, outcome: null }, { gmOnly: true });
         const bonus = treatmentBonus(found.slug, degree);
         if (!bonus) return;
-        return whisper(actor, `<p><strong>${name}</strong> (${total} against DC ${dc}, ${DEGREE_WORDS[degree]}): ${escape(target.name)} gets a ${bonus.value > 0 ? "+" : ""}${bonus.value} circumstance ${bonus.value > 0 ? "bonus" : "penalty"} to its next saving throw against the ${bonus.trait}.</p>${button()}`, { kind: "treatment", target: targetUuid, slug: found.slug, outcome: degree });
+        return whisperTo(`<p><strong>${name}</strong> (${total} against DC ${dc}, ${DEGREE_WORDS[degree]}): ${escape(target.name)} gets a ${bonus.value > 0 ? "+" : ""}${bonus.value} circumstance ${bonus.value > 0 ? "bonus" : "penalty"} to its next saving throw against the ${bonus.trait}.</p>${button()}`, { kind: "treatment", target: targetUuid, slug: found.slug, outcome: degree });
     }
     if (perObserver() || !source) return;
     const tokens = canvas?.tokens?.placeables ?? [];
@@ -77,7 +81,7 @@ export async function onSkillActionMessage(message) {
         const states = statesOf(targetToken);
         const allies = tokens.filter((token) => token.actor && token !== source && token.document.disposition === source.document.disposition && (states[token.id] ?? (target.hasCondition?.("undetected") ? "undetected" : "observed")) === "undetected");
         if (!allies.length) return;
-        return whisper(actor, `<p><strong>Point Out</strong>: ${escape(target.name)} is hidden instead of undetected to ${allies.map((token) => escape(token.name)).join(", ")}.</p>${button()}`, { kind: "seek", changes: allies.map((token) => ({ token: targetUuid, observer: token.id, becomes: "hidden" })) });
+        return whisperTo(`<p><strong>Point Out</strong>: ${escape(target.name)} is hidden instead of undetected to ${allies.map((token) => escape(token.name)).join(", ")}.</p>${button()}`, { kind: "seek", changes: allies.map((token) => ({ token: targetUuid, observer: token.id, becomes: "hidden" })) });
     }
     if (!Number.isFinite(total)) return;
     if (found.slug === "hide" || found.slug === "sneak") {
@@ -92,7 +96,7 @@ export async function onSkillActionMessage(message) {
         const data = { kind: "stealth", slug: found.slug, token: source.document.uuid, total, die, mods, observers, beaten: {} };
         data.rows = recountStealth(found.slug, total, die, observers, {}, mods);
         data.states = Object.fromEntries(data.rows.map((row) => [row.id, row.state]));
-        return whisper(actor, stealthCard(actor, data), data);
+        return whisperTo(stealthCard(actor, data), data);
     }
     if (found.slug === "seek") {
         const creatures = tokens.filter((token) => token.actor && token !== source && (distance(source, token) ?? Infinity) <= 30).map((token) => {
@@ -106,7 +110,7 @@ export async function onSkillActionMessage(message) {
         });
         const lines = rows.map((row) => `<li>${escape(row.name)} (${row.state}, DC ${row.dc}): ${DEGREE_WORDS[row.degree]}${row.becomes !== row.state ? `, now ${row.becomes} to ${escape(source.name)}` : ""}</li>`).join("");
         const changes = rows.filter((row) => row.becomes !== row.state).map((row) => ({ token: row.uuid, observer: source.id, becomes: row.becomes }));
-        return whisper(actor, `<p><strong>Seek</strong>: ${total} against the Stealth DC of each creature within 30 feet that's hidden or undetected to ${escape(source.name)}.</p><ul>${lines}</ul><p>The search area is the GM's (a 30-foot cone or a 15-foot burst).</p>${changes.length ? button() : ""}`, { kind: "seek", changes }, { gmOnly: true });
+        return whisperTo(`<p><strong>Seek</strong>: ${total} against the Stealth DC of each creature within 30 feet that's hidden or undetected to ${escape(source.name)}.</p><ul>${lines}</ul><p>The search area is the GM's (a 30-foot cone or a 15-foot burst).</p>${changes.length ? button() : ""}`, { kind: "seek", changes }, { gmOnly: true });
     }
 }
 
@@ -178,12 +182,17 @@ async function setDetection(actor, becomes) {
 async function apply(message, degree = null) {
     const data = { ...message.flags[MODULE_ID][FLAG] };
     if (degree) data.outcome = degree;
-    const say = (line) => ChatMessage.create({ speaker: message.speaker, content: `<p>${line}</p>` });
+    // (A card only GMs had — a blind roll's, a Seek's —: its result to the GMs too, not the table.)
+    const gmCard = (message.whisper ?? []).length > 0 && message.whisper.every((id) => game.users.get(id)?.isGM);
+    const say = (line) => ChatMessage.create({ speaker: message.speaker, content: `<p>${line}</p>`, ...(gmCard ? { whisper: game.users.filter((user) => user.isGM).map((user) => user.id) } : {}) });
     if (data.kind === "first-aid") {
         const patient = tokenOf(data.target)?.actor;
-        if (!patient?.isOwner) return ui.notifications.warn("Only the GM or the patient's owner can apply it.");
+        if (!patient?.isOwner) { ui.notifications.warn("Only the GM or the patient's owner can apply it."); return { retry: true }; }
         // (Losing dying: wounded 1, or 1 more, and still unconscious at 0 Hit Points; PF2e's removal takes the unconscious it gave; round 110
         // Foundry test.)
+        // (On the patient as it is now: no longer dying, or no bleed, is nothing to do — Astra's review 2.)
+        if (data.result.dying && !patient.hasCondition?.("dying")) { ui.notifications.warn(`${patient.name} isn't dying now: nothing applied.`); return { retry: false, nothing: true }; }
+        if (data.result.bleed && !bleeds(patient).length) { ui.notifications.warn(`${patient.name} isn't bleeding now: nothing applied.`); return { retry: false, nothing: true }; }
         if (data.result.dying === "remove") {
             await patient.decreaseCondition("dying", { forceRemove: true });
             await patient.increaseCondition("wounded");
@@ -199,7 +208,7 @@ async function apply(message, degree = null) {
     }
     if (data.kind === "treatment") {
         const patient = tokenOf(data.target)?.actor;
-        if (!patient?.isOwner) return ui.notifications.warn("Only the GM or the patient's owner can apply it.");
+        if (!patient?.isOwner) { ui.notifications.warn("Only the GM or the patient's owner can apply it."); return { retry: true }; }
         const bonus = treatmentBonus(data.slug, data.outcome);
         const name = data.slug === "treat-poison" ? "Treat Poison" : "Treat Disease";
         await patient.createEmbeddedDocuments("Item", [{
@@ -211,7 +220,7 @@ async function apply(message, degree = null) {
     }
     if (data.kind === "stealth") {
         const token = tokenOf(data.token);
-        if (!token?.isOwner) return;
+        if (!token?.isOwner) return { retry: true };
         await setStates(token, { ...statesOf(token), ...data.states });
         const counts = Object.values(data.states).reduce((all, state) => ({ ...all, [state]: (all[state] ?? 0) + 1 }), {});
         return say(`${escape(token.name)} is ${Object.entries(counts).map(([state, count]) => `${state} to ${count}`).join(", ")}.`);
@@ -229,7 +238,7 @@ async function apply(message, degree = null) {
             const observer = canvas.tokens.get(change.observer);
             done.push(`${escape(token.name)} is ${change.becomes} to ${escape(observer?.name ?? "it")}`);
         }
-        if (!done.length) return ui.notifications.warn("Only the GM can change those creatures.");
+        if (!done.length) { ui.notifications.warn("Only the GM can change those creatures."); return { retry: true }; }
         return say(`<strong>Seek</strong>: ${done.join("; ")}.`);
     }
 }
@@ -367,7 +376,7 @@ export function registerSkillActions() {
         });
         const buttons = [...(html.querySelectorAll?.(`[data-action="${MODULE_ID}-skill"]`) ?? [])];
         if (!buttons.length) return;
-        if (message.getFlag(MODULE_ID, "applied")) {
+        if (message.getFlag(MODULE_ID, "applied") || isSettled(message, "apply")) {
             for (const each of buttons) each.disabled = true;
             buttons[0].textContent = `${buttons[0].textContent} (applied)`;
             return;
@@ -376,8 +385,8 @@ export function registerSkillActions() {
             event.preventDefault();
             for (const other of buttons) other.disabled = true;
             try {
-                await apply(message, each.dataset.degree ?? null);
-                if (message.isOwner) await message.setFlag(MODULE_ID, "applied", true);
+                const result = await settle(message, "apply", () => apply(message, each.dataset.degree ?? null));
+                if (result?.retry || result?.refused === "pending" || result?.refused === "gone") for (const other of buttons) other.disabled = false;
             } catch (error) { console.error(`${MODULE_ID} | skill action`, error); for (const other of buttons) other.disabled = false; }
         });
     });
