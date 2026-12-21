@@ -1,7 +1,7 @@
 {
   "id": "pf2e-automatic-feat-resolution",
   "title": "PF2e Automatic Feat Resolution",
-  "description": "Automates the player options PF2e doesn't: class, ancestry, skill and general feats, backgrounds and the actions they grant (Teams+ content included), with optional confirmation cards from Ability and Item Resolution.",
+  "description": "Automates PF2e class, ancestry, skill and general feats, backgrounds and the actions they grant, including Teams+ content. Requires PF2e Resolution Core. Integrates with other modules in the Automatic Resolution suite when enabled.",
   "version": "0.6.0",
   "url": "https://github.com/Theholycole/pf2e-automatic-feat-resolution",
   "manifest": "https://github.com/Theholycole/pf2e-automatic-feat-resolution/releases/latest/download/module.json",
@@ -37,26 +37,6 @@
         "manifest": "https://github.com/Theholycole/PF2e-Automation-Core/releases/latest/download/module.json",
         "compatibility": {
           "minimum": "0.8.0"
-        }
-      }
-    ],
-    "recommends": [
-      {
-        "id": "pf2e-automatic-ability-resolution",
-        "type": "module",
-        "reason": "Adds save, check, healing and Strike cards for feats.",
-        "manifest": "https://github.com/Theholycole/pf2e-automatic-ability-resolution/releases/latest/download/module.json",
-        "compatibility": {
-          "minimum": "0.9.7"
-        }
-      },
-      {
-        "id": "pf2e-automatic-item-resolution",
-        "type": "module",
-        "reason": "Stride, Step, Leap, teleport, reroll and roll-twice feats are played on the item module's cards.",
-        "manifest": "https://github.com/Theholycole/pf2e-automatic-item-resolution/releases/latest/download/module.json",
-        "compatibility": {
-          "minimum": "0.24.0"
         }
       }
     ]

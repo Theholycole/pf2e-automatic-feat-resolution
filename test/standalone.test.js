@@ -11,6 +11,7 @@ test("only Core installed: Feat starts and reads its own effects and resources",
     const source = fileURLToPath(new URL("../", import.meta.url));
     const manifest = JSON.parse(readFileSync(join(source, "module.json"), "utf8"));
     assert.deepEqual(manifest.relationships.requires.map(m => m.id), ["pf2e-resolution-core"]);
+    assert.deepEqual(manifest.relationships.recommends ?? [], []);
     const dest = join(root, manifest.id);
     for (const name of ["package.json", "scripts", "src"]) cpSync(join(source, name), join(dest, name), { recursive: true });
     symlinkSync(join(source, "../pf2e-resolution-core"), join(root, "pf2e-resolution-core"), "junction");
