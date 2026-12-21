@@ -1,0 +1,2 @@
+// A sentence is a rule once it has a tag or a game word; the rest ("You rush forward with a battle cry.") is flavour, not a note.
+export const RULE_WORDS = /@\w+\[|\[\[|\b(?:Strikes?|Strides?|Steps?|Leaps?|damage|checks?|saves?|saving throws?|DC|bonus|penalty|hits?|feet|actions?|reactions?|rounds?|turns?|minutes?|Hit Points|off-guard|prone|grabbed|frightened|attempts?|Speed|AC|weapon|unarmed|shield|spell|Interact|Raise|Requirements?|Frequency|Trigger)\b/;

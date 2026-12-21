@@ -28,6 +28,8 @@ function parameters(raw) {
     return parts;
 }
 
+export const readDamage = (raw) => parameters(raw)[0].trim();
+
 const finite = (value) => (Number.isFinite(Number(value)) && value !== null && value !== "" ? Number(value) : null);
 const best = (...values) => {
     const numbers = values.map(finite).filter((value) => value !== null);

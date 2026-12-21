@@ -4,9 +4,8 @@
 // creature is healed and nothing else is rolled: no check, no area, no Strike; the rest of its rules as notes.
 
 import { htmlToPlainText } from "../../../pf2e-resolution-core/src/text/plain-text.js";
-import { readDamage } from "../../../pf2e-automatic-ability-resolution/src/compiler/inline.js";
-import { glossarySlug } from "../../../pf2e-automatic-ability-resolution/src/compiler/monster.js";
-import { RULE_WORDS } from "./strikes.js";
+import { readDamage } from "./character-dcs.js";
+import { RULE_WORDS } from "./rule-words.js";
 
 const HEADINGS = /<p[^>]*>\s*<strong>\s*(?:Trigger|Frequency|Requirements?|Cost|Access|Prerequisites?)\s*<\/strong>[\s\S]*?<\/p>\s*(?:<hr\s*\/?>)?/gi;
 const DAMAGE = /@Damage\[((?:[^[\]]|\[(?:[^[\]]|\[[^\]]*\])*\])*)\](?:\{([^}]*)\})?/g;
@@ -19,7 +18,7 @@ const PATTERNS = [
     new RegExp(String.raw`\b(?:restore|restores|heal|heals)\s+⟦([^⟧]+)⟧ (?:Hit Points|HP) to (${WHO}|it|them)\b`, "i")
 ];
 
-export function otherHeal(item) {
+export function otherHeal(item, abilitySlug) {
     const type = item?.system?.actionType?.value;
     if (!["action", "reaction", "free"].includes(type)) return null;
     const html = String(item.system?.description?.value ?? "").replace(HEADINGS, "");
@@ -57,7 +56,7 @@ export function otherHeal(item) {
     const traits = item.system?.traits?.value ?? [];
     return {
         modelVersion: 13,
-        source: { name: item.name, slug: glossarySlug(item), uuid: item.uuid ?? null, type: item.type ?? "feat" },
+        source: { name: item.name, slug: abilitySlug?.(item) ?? item.system?.slug ?? null, uuid: item.uuid ?? null, type: item.type ?? "feat" },
         rank: 1,
         traits: [...traits],
         activation: { time: ["reaction", "free"].includes(type) ? type : String(item.system?.actions?.value ?? 1), traits: [...traits] },

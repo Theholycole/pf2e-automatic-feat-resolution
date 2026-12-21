@@ -1,7 +1,7 @@
 // PF2e Automatic Feat Resolution (2026-10-30, docs/feats.md): a character's feats and actions, compiled with the character's own DCs and
 // played by the ability module's cards. A feat it doesn't read stays PF2e's.
 
-import { compileFeat } from "../src/compiler/index.js";
+import { compileFeat, loadAbilityReaders } from "../src/compiler/index.js";
 import { handEntry } from "../src/plans/index.js";
 import { characterDCs } from "./character.js";
 import { setUpRules } from "./rules.js";
@@ -34,6 +34,7 @@ const ITEM_MODULE = "pf2e-automatic-item-resolution";
 const itemApi = () => (game.modules.get(ITEM_MODULE)?.active ? game.modules.get(ITEM_MODULE).api ?? null : null);
 // (The item module's readers, loaded at ready when that module is on: a reroll or a Stride, Step or Leap feat's card; round 94.)
 let itemReaders = null;
+let integrations;
 
 const SPELL_MODULE = "pf2e-automatic-resolution";
 const spellApi = () => (game.modules.get(SPELL_MODULE)?.active ? game.modules.get(SPELL_MODULE).api ?? null : null);
@@ -84,7 +85,7 @@ const SETTING = "featCards";
 function registerSetting() {
     game.settings.register(MODULE_ID, SETTING, {
         name: "Cards for characters' feats",
-        hint: "Which of a character's feats get the ability module's card when used. The rest stay PF2e's.",
+        hint: "Choose which feats get additional confirmation cards. This setting has no effect without Ability Resolution.",
         scope: "world",
         config: true,
         type: String,
@@ -107,6 +108,7 @@ async function cardForFeat(message) {
     if (await afterStrikeCard(item)) return;
     // (2026-11-04: Battle Assessment and Combat Reading, the secret check and what it tells; scripts/assessment.js.)
     if (await assessmentCard(item, message)) return;
+    await integrations;
     let plan = compileItem(item);
     // (A feat its companion acts in, Death Dive's mount: the companion's Strike.)
     if (plan?.by === "companion" && item === posted) {
@@ -115,7 +117,7 @@ async function cardForFeat(message) {
     }
     // (A hand card whose save is against a DC the character lacks — Collateral Thrash's barbarian class DC on a non-barbarian — doesn't
     // compile: a GM note, not silence; 2026-11-04 Foundry test.)
-    const against = !plan && !npc ? handEntry(item)?.text?.match(/against:([\w-]+)/)?.[1] : null;
+    const against = !plan && !npc && abilityApi()?.live?.playAbility ? handEntry(item)?.text?.match(/against:([\w-]+)/)?.[1] : null;
     if (against) return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: item.actor }), whisper: ChatMessage.getWhisperRecipients("GM").map((user) => user.id), content: `<p><strong>${item.name}</strong>: no card, as ${item.actor.name} has no ${against.replace(/-/g, " ")} DC for its save. Call for the save by hand.</p>` });
     // (An NPC's action plays only for an ally's Effect: a toggle on its targets, or an Effect it links for its allies, Teams+ underlings'
     // Battle Caller and Team Spirit; round 65 Foundry test.)
@@ -138,11 +140,8 @@ async function cardForFeat(message) {
         if (!actors.length) return untargeted();
         return togglePassiveEffect(item, plan, actors);
     }
-    const play = abilityApi()?.live?.playAbility;
-    // (Warned at the first card, not at ready: the ability module sets its live API only once its basic actions load; 2026-10-30 Foundry test.)
-    if (!play) return warnOnce();
     const sourceToken = (item === posted ? message.token : null) ?? item.actor.getActiveTokens(true, true)[0] ?? null;
-    if (plan?.builtin === "strike-activity") return play(item, plan, sourceToken);
+
     // (An Effect linked by name: by id, which the ability module's card looks up; 2026-10-30 Foundry test, "Effect: Rend Armor wasn't found".)
     if (plan?.resolution?.kind === "effect") plan = { ...plan, resolution: { ...plan.resolution, applications: plan.resolution.applications.map((application) => ({ ...application, uuid: byName(application.uuid) ?? application.uuid })) } };
     // (And a degree's, a check's results: the marshal stances'.)
@@ -169,6 +168,15 @@ async function cardForFeat(message) {
         const missing = missingDC(item);
         if (missing) return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: item.actor }), whisper: ChatMessage.getWhisperRecipients("GM").map((user) => user.id), content: `<p><strong>${item.name}</strong>: no ${missing} was found for ${dcOwner(item.actor).name}, so there's no card. Call for the save by hand, at the DC you set.</p>` });
     }
+    const play = abilityApi()?.live?.playAbility;
+    if (!play) {
+        if (plan?.builtin === "strike-activity" || CARD_KINDS.has(plan?.resolution?.kind) ||
+            (!plan && /@Check\[|\bmake (?:a|an) (?:\w+ )?Strike\b/i.test(item.system?.description?.value ?? ""))) {
+            missingModule("PF2e Automatic Ability Resolution", item);
+        }
+        return;
+    }
+    if (plan?.builtin === "strike-activity") return play(item, plan, sourceToken);
     if (!plan || plan.builtin === "no-effect" || (plan.trigger?.event ?? "use") !== "use") return;
     if (!(plan.resolution && CARD_KINDS.has(plan.resolution.kind)) && !allCards()) return;
     // (Damage still naming something the feat's roll data doesn't hold: PF2e's own card, not a wrong roll; D3.)
@@ -279,13 +287,6 @@ function missingModule(name, item) {
     ui.notifications?.info?.(`${item?.name ?? "A feat"}: ${name} isn't active, so its card isn't made; PF2e's own card stands. (Said once.)`);
 }
 
-let warned = false;
-function warnOnce() {
-    if (warned) return;
-    warned = true;
-    console.warn(`${MODULE_ID} | needs PF2e Automatic Ability Resolution 0.9.6 or later for its cards.`);
-}
-
 Hooks.once("init", () => {
     registerSetting();
     registerReminderSetting();
@@ -325,9 +326,14 @@ Hooks.on("canvasReady", () => {
     canvas.perception?.update?.({ initializeVision: true });
 });
 
-Hooks.once("ready", () => {
-    // (The item module's move reader, by its own path beside this module's; round 94.)
-    if (game.modules.get(ITEM_MODULE)?.active) Promise.all([import("../../pf2e-automatic-item-resolution/src/compiler/move.js"), import("../../pf2e-automatic-item-resolution/src/compiler/rerolls.js"), import("../../pf2e-automatic-item-resolution/src/compiler/spend.js"), import("../../pf2e-automatic-item-resolution/src/compiler/fortune.js")]).then(([move, rerolls, spend, fortune]) => { itemReaders = { movePlan: move.movePlan, rerollPlan: rerolls.rerollPlan, withSpend: spend.withSpend, rollTwicePlan: fortune.rollTwicePlan }; }).catch((error) => console.warn(`${MODULE_ID} | the item module's readers didn't load.`, error));
+Hooks.once("setup", () => {
+    const pending = [];
+    if (game.modules.get(ABILITY_MODULE)?.active) pending.push(loadAbilityReaders().catch(error => console.warn(MODULE_ID, "Ability readers unavailable", error)));
+    if (game.modules.get(ITEM_MODULE)?.active) pending.push(Promise.all([import("../../pf2e-automatic-item-resolution/src/compiler/move.js"), import("../../pf2e-automatic-item-resolution/src/compiler/rerolls.js"), import("../../pf2e-automatic-item-resolution/src/compiler/spend.js"), import("../../pf2e-automatic-item-resolution/src/compiler/fortune.js")]).then(([move, rerolls, spend, fortune]) => { itemReaders = { movePlan: move.movePlan, rerollPlan: rerolls.rerollPlan, withSpend: spend.withSpend, rollTwicePlan: fortune.rollTwicePlan }; }).catch((error) => console.warn(`${MODULE_ID} | the item module's readers didn't load.`, error)));
+    integrations = Promise.all(pending);
+});
+
+Hooks.once("ready", async () => {
     // (A fall, the environment module's hooks: scripts/reminders.js; round 47.)
     Hooks.on("pf2e-automatic-environment-resolution.falling", (data) => { if (isActiveGM()) onFalling(data).catch((error) => console.error(`${MODULE_ID} | reaction reminder`, error)); });
     Hooks.on("pf2e-automatic-environment-resolution.fell", (data) => { if (isActiveGM()) onFell(data).catch((error) => console.error(`${MODULE_ID} | reaction reminder`, error)); });
@@ -385,6 +391,8 @@ Hooks.once("ready", () => {
         // (Round 106: reactions offered with a button as their trigger's roll is posted.)
         onOfferMessage(message).catch((error) => console.error(`${MODULE_ID} | reaction offer`, error));
     });
+    // Publish the synchronous compiler only after the enabled readers settle.
+    await integrations;
     const module = game.modules.get(MODULE_ID);
     // (What its feats ease of the weather, the temperature and falls, for the environment module: src/plans/environment.js.)
     if (module) module.api = Object.freeze({ compileFeat: compileItem, characterDCs, temperatureProtections, weatherIgnores, fallEases, toggleNonlethal });

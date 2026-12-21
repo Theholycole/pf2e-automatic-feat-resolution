@@ -7,7 +7,7 @@
 
 import { htmlToPlainText } from "../../../pf2e-resolution-core/src/text/plain-text.js";
 import { amountOf } from "./self-heal.js";
-import { RULE_WORDS } from "./strikes.js";
+import { RULE_WORDS } from "./rule-words.js";
 
 const HEADINGS = /<p[^>]*>\s*<strong>\s*(Trigger|Frequency|Requirements?|Cost|Access|Prerequisites?|Duration)\s*<\/strong>([\s\S]*?)<\/p>\s*(?:<hr\s*\/?>)?/gi;
 const NUMBER_WORDS = { one: 1, a: 1, an: 1, two: 2, three: 3, ten: 10 };

@@ -1,7 +1,7 @@
 {
   "id": "pf2e-automatic-feat-resolution",
   "title": "PF2e Automatic Feat Resolution",
-  "description": "Automates the player options PF2e doesn't: class, ancestry, skill and general feats, backgrounds and the actions they grant (Teams+ content included), compiled with the character's own DCs and played by the ability module's confirmation cards.",
+  "description": "Automates the player options PF2e doesn't: class, ancestry, skill and general feats, backgrounds and the actions they grant (Teams+ content included), with optional confirmation cards from Ability and Item Resolution.",
   "version": "0.5.0",
   "url": "https://github.com/Theholycole/pf2e-automatic-feat-resolution",
   "manifest": "https://github.com/Theholycole/pf2e-automatic-feat-resolution/releases/latest/download/module.json",
@@ -38,18 +38,18 @@
         "compatibility": {
           "minimum": "0.8.0"
         }
-      },
+      }
+    ],
+    "recommends": [
       {
         "id": "pf2e-automatic-ability-resolution",
         "type": "module",
-        "reason": "Feats are read by the ability module's readings and played by its cards.",
+        "reason": "Adds save, check, healing and Strike cards for feats.",
         "manifest": "https://github.com/Theholycole/pf2e-automatic-ability-resolution/releases/latest/download/module.json",
         "compatibility": {
           "minimum": "0.9.7"
         }
-      }
-    ],
-    "recommends": [
+      },
       {
         "id": "pf2e-automatic-item-resolution",
         "type": "module",

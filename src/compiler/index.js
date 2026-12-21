@@ -2,9 +2,9 @@
 // simulator play, or null. PC feats read like monster abilities once the character's own numbers are in, so the ability module's readings
 // do the reading; this fills the numbers first, and reads the Strike feats those readings don't take whole.
 
-import { compileAbility } from "../../../pf2e-automatic-ability-resolution/src/compiler/index.js";
+
 import { withCharacterDCs, withText } from "./character-dcs.js";
-import { characterStrike } from "./strikes.js";
+
 import { asUsed } from "./used.js";
 import { selfHeal } from "./self-heal.js";
 import { selfEffect } from "./self-effect.js";
@@ -16,7 +16,27 @@ import { timerEffect } from "./timer-effect.js";
 import { handAct, handAffect, handAttack, handEntry, handLinked, handSelfCheck, handStrike } from "../plans/index.js";
 
 export { dcFor, fillCharacterDCs, fillCharacterNumbers, withCharacterDCs } from "./character-dcs.js";
-export { characterStrike } from "./strikes.js";
+// The Strike reader uses Ability's inline grammar. Load both together only
+// when Ability is enabled, never while registering the base Feat hooks.
+let readers = null;
+export async function loadAbilityReaders() {
+    const ability = await import("../../../pf2e-automatic-ability-resolution/src/compiler/index.js");
+    const strikes = await import("./strikes.js");
+    if (typeof ability.compileAbility !== "function") throw new Error("Ability compiler unavailable");
+    readers = { slug: ability.abilitySlug, compile: ability.compileAbility, strike: strikes.characterStrike };
+}
+export const characterStrike = (...args) => readers?.strike(...args) ?? null;
+const compileAbility = (...args) => readers?.compile(...args) ?? null;
+
+// Offline consumers have no Foundry module registry. Preserve the existing
+// synchronous compileFeat API when its optional sibling is checked out.
+if (import.meta.url.startsWith("file:")) {
+    try { await loadAbilityReaders(); }
+    catch (error) {
+        const entry = new URL("../../../pf2e-automatic-ability-resolution/src/compiler/index.js", import.meta.url);
+        if (error.code !== "ERR_MODULE_NOT_FOUND" || (error.url ? error.url !== entry.href : !error.message.includes(decodeURIComponent(entry.pathname)))) throw error;
+    }
+}
 
 // options.dcs: the character's own DCs, level and attribute modifiers (scripts/character.js); the rest are the ability compiler's
 // (basicActions, actor).
@@ -82,7 +102,10 @@ export function compileFeat(item, options = {}) {
     const acted = hand?.act ? handAct(item, hand, abilityOptions.basicActions) : null;
     if (acted) return acted;
     if (hand?.strike) return handStrike(item, hand, characterStrike(filled, { level: dcs.level, compileSave: (html) => compileAbility(withText(filled, html), abilityOptions) }));
-    let plan = read(filled, { ...abilityOptions, level: dcs.level }) ?? selfHeal(filled, dcs) ?? linkedEffect(filled) ?? otherHeal(filled) ?? selfEffect(filled, dcs)
+    // Never downgrade a compound Strike into just its movement or timer.
+    // The action text remains on PF2e's original card.
+    if (!readers && /\bStrikes?\b/i.test(filled.system?.description?.value ?? "")) return null;
+    let plan = read(filled, { ...abilityOptions, level: dcs.level }) ?? selfHeal(filled, dcs, readers?.slug) ?? linkedEffect(filled) ?? otherHeal(filled, readers?.slug) ?? selfEffect(filled, dcs)
         // (A feat that is a spell, "the effects of a 2nd-rank Web": cast through the spell module; 2026-10-30, "Spell-like feats".)
         ?? spellLike(filled, dcs)
         // (A Focus or Mythic Point back, "You regain 1 Focus Point": added to the pool; 2026-10-30, the loop.)
@@ -99,7 +122,7 @@ export function compileFeat(item, options = {}) {
     if (plan) return plan;
     // (Slice 3: a reaction or free action, its effect as the player uses it; its trigger and time kept on the plan.)
     const used = asUsed(filled);
-    const usedPlan = used ? read(used.item, { ...abilityOptions, level: dcs.level }) ?? selfHeal(used.item, dcs) ?? selfEffect(used.item, dcs) : null;
+    const usedPlan = used ? read(used.item, { ...abilityOptions, level: dcs.level }) ?? selfHeal(used.item, dcs, readers?.slug) ?? selfEffect(used.item, dcs) : null;
     // (Round 43: a timed effect nothing above plays, its Effect with no rules: src/compiler/timer-effect.js.)
     // (Round 94: a reroll or a Stride, Step or Leap the feat is, Tactical Entry's "You Stride. This movement doesn't trigger reactions": the item
     // module's card, itemCardFor.)

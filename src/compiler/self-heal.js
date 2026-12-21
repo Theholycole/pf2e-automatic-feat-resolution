@@ -5,9 +5,8 @@
 // other rule sentences go to the GM as notes. Not a sentence that heals only sometimes ("If you …", "The first time each round …").
 
 import { htmlToPlainText } from "../../../pf2e-resolution-core/src/text/plain-text.js";
-import { glossarySlug } from "../../../pf2e-automatic-ability-resolution/src/compiler/monster.js";
-import { readDamage } from "../../../pf2e-automatic-ability-resolution/src/compiler/inline.js";
-import { RULE_WORDS } from "./strikes.js";
+import { readDamage } from "./character-dcs.js";
+import { RULE_WORDS } from "./rule-words.js";
 
 const HEADINGS = /<p[^>]*>\s*<strong>\s*(?:Trigger|Frequency|Requirements?|Cost|Access|Prerequisites?)\s*<\/strong>[\s\S]*?<\/p>\s*(?:<hr\s*\/?>)?/gi;
 const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, ten: 10 };
@@ -61,7 +60,7 @@ function plainOf(html) {
     return htmlToPlainText(tagged.replace(/@UUID\[[^\]]*\]\{([^}]*)\}/g, "$1").replace(/@UUID\[[^\]]*?\.([^.\]]+)\]/g, "$1")).replace(/\s+/g, " ").trim();
 }
 
-export function selfHeal(item, dcs) {
+export function selfHeal(item, dcs, abilitySlug) {
     const type = item?.system?.actionType?.value;
     if (!["action", "reaction", "free"].includes(type)) return null;
     const html = String(item.system?.description?.value ?? "").replace(HEADINGS, "").replace(/<p>\s*Effect:\s*@UUID[\s\S]*?<\/p>/gi, "");
@@ -111,7 +110,7 @@ export function selfHeal(item, dcs) {
     const none = () => ({ damage: { mode: "none", multiplier: 0, sourceComponentIds: [] }, effects: [] });
     return {
         modelVersion: 13,
-        source: { name: item.name, slug: glossarySlug(item), uuid: item.uuid ?? null, type: item.type ?? "feat" },
+        source: { name: item.name, slug: abilitySlug?.(item) ?? item.system?.slug ?? null, uuid: item.uuid ?? null, type: item.type ?? "feat" },
         rank: 1,
         traits: [...traits],
         activation: { time: ["reaction", "free"].includes(type) ? type : String(item.system?.actions?.value ?? 1), traits: [...traits] },
