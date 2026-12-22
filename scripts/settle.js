@@ -59,7 +59,11 @@ function mayClaim(message, userId) {
     const user = game.users.get?.(userId);
     if (!user) return false;
     if (user.isGM || (message.author?.id ?? message.user?.id ?? message.author) === userId) return true;
-    const speaker = message.speakerActor ?? (message.speaker?.actor ? game.actors?.get?.(message.speaker.actor) : null);
+    // (Astra's 12-22 recheck 8: the message's own speaker only — its token's actor, else its actor. Foundry 14's speakerActor falls back to
+    // the author's assigned character when the speaker names none, which would let a player claim an alias-only card.)
+    const said = message.speaker ?? {};
+    const token = said.token ? game.scenes?.get?.(said.scene)?.tokens?.get?.(said.token) ?? null : null;
+    const speaker = token?.actor ?? (said.actor ? game.actors?.get?.(said.actor) : null);
     return Boolean(speaker?.testUserPermission?.(user, "OWNER"));
 }
 

@@ -178,10 +178,16 @@ test("re-review 12-22: a player can't claim (and so can't void) a card that isn'
     setGlobals();
     const own = { testUserPermission: (user) => user.id === "p" };
     const other = { testUserPermission: () => false };
-    const theirs = Object.assign(messageOf("t", {}), { author: { id: "q" }, speakerActor: other });
-    const mine = Object.assign(messageOf("o", {}), { author: { id: "q" }, speakerActor: own });
-    const authored = Object.assign(messageOf("a", {}), { author: { id: "p" }, speakerActor: other });
-    for (const message of [theirs, mine, authored]) game.messages.set(message.id, message);
+    const savedActors = game.actors, savedScenes = game.scenes;
+    game.actors = new Map([["other", other], ["own", own]]);
+    game.scenes = new Map([["sc", { tokens: new Map([["tk", { actor: own }]]) }]]);
+    const theirs = Object.assign(messageOf("t", {}), { author: { id: "q" }, speaker: { actor: "other" } });
+    const mine = Object.assign(messageOf("o", {}), { author: { id: "q" }, speaker: { actor: "own" } });
+    const authored = Object.assign(messageOf("a", {}), { author: { id: "p" }, speaker: { actor: "other" } });
+    // (Astra's 12-22 recheck 8: an alias-only speaker, Foundry's speakerActor the author's character — the player's own — is no claim.)
+    const alias = Object.assign(messageOf("al", {}), { author: { id: "q" }, speaker: { alias: "Narrator" }, speakerActor: own });
+    const byToken = Object.assign(messageOf("tk", {}), { author: { id: "q" }, speaker: { scene: "sc", token: "tk", actor: "other" } });
+    for (const message of [theirs, mine, authored, alias, byToken]) game.messages.set(message.id, message);
     const claim = (message) => CONFIG.queries[`${ID}.settle`]({ messageId: message.id, key: "use", op: "claim" }, { user: game.users.get("p") });
     const { registerSettle } = await import("../scripts/settle.js");
     registerSettle();
@@ -189,4 +195,7 @@ test("re-review 12-22: a player can't claim (and so can't void) a card that isn'
     assert.equal(theirs.flags[ID]?.settled?.use, undefined, "nothing written");
     assert.equal((await claim(mine)).ok, true);
     assert.equal((await claim(authored)).ok, true);
+    assert.deepEqual(await claim(alias), { ok: false, why: "not yours" });
+    assert.equal((await claim(byToken)).ok, true, "the speaker's token's actor, the player's own");
+    game.actors = savedActors; game.scenes = savedScenes;
 });
