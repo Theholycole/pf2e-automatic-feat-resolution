@@ -128,10 +128,11 @@ export async function onOfferMessage(message) {
     }
 }
 
+// (Re-review 12-22: the number a roll is set against is named "AC"/"DC", so the core's DC privacy hides a monster's from players.)
 function triggerWords(entry, roll, roller, actor, target, targetDoc = null) {
     const whose = roller === actor ? "Your" : `${escape(roller.name)}'s`;
     if (roll.roll === "damage-roll") return entry.on.damageType ? `${whose} damage roll has ${roll.damage[entry.on.damageType]} ${entry.on.damageType} damage.` : `${whose} ${roll.ranged ? "ranged " : ""}damage roll is ${roll.total}.`;
-    if (roll.roll === "attack-roll") return `${whose} ${roll.ranged ? "ranged " : ""}attack${target ? ` on ${nameOf(targetDoc, target)}` : ""} ${roll.outcome === "criticalFailure" ? "critically misses" : roll.outcome === "failure" ? "misses" : roll.outcome === "criticalSuccess" ? "critically hits" : "hits"} (${roll.total}${roll.dc ? ` against ${roll.dc}` : ""}).`;
+    if (roll.roll === "attack-roll") return `${whose} ${roll.ranged ? "ranged " : ""}attack${target ? ` on ${nameOf(targetDoc, target)}` : ""} ${roll.outcome === "criticalFailure" ? "critically misses" : roll.outcome === "failure" ? "misses" : roll.outcome === "criticalSuccess" ? "critically hits" : "hits"} (${roll.total}${roll.dc ? ` against AC ${roll.dc}` : ""}).`;
     const degree = { criticalSuccess: "critically succeeds", success: "succeeds", failure: "fails", criticalFailure: "critically fails" }[roll.outcome] ?? roll.outcome;
     if (roll.roll === "saving-throw") return `${whose} ${roll.save ? roll.save[0].toUpperCase() + roll.save.slice(1) + " " : ""}save ${degree}.`;
     const skill = roll.skill ? roll.skill[0].toUpperCase() + roll.skill.slice(1) : "skill";
@@ -233,7 +234,7 @@ async function use(message, choice = null) {
         const d20 = await new Roll("1d20").evaluate();
         const result = withD20(roll.total, roll.die ?? 0, d20.total, roll.dc);
         const words = { criticalSuccess: "a critical hit", success: "a hit", failure: "a miss", criticalFailure: "a critical miss" }[result.degree] ?? "for the GM to compare";
-        return d20.toMessage({ ...audience, speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escape(item.name)}</strong>: the ally's attack uses this d20 instead of its ${roll.die}: ${result.total}${roll.dc ? ` against ${roll.dc}` : ""}, ${words}.${(entry.notes ?? []).map((note) => `<br>${escape(note)}`).join("")}` });
+        return d20.toMessage({ ...audience, speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escape(item.name)}</strong>: the ally's attack uses this d20 instead of its ${roll.die}: ${result.total}${roll.dc ? ` against ${roll.roll === "attack-roll" ? "AC" : "DC"} ${roll.dc}` : ""}, ${words}.${(entry.notes ?? []).map((note) => `<br>${escape(note)}`).join("")}` });
     }
     if (does.kind === "reroll") {
         const original = game.messages.get(roll.message);

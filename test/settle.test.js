@@ -173,3 +173,20 @@ test("Drink of my Foes: two cards for one Barrow's Edge hit heal once; another w
     await afterStrikeCard(drink);
     assert.deepEqual(posts.at(-1).whisper, ["gm"]);
 });
+
+test("re-review 12-22: a player can't claim (and so can't void) a card that isn't theirs; its author or its speaker's owner can", async () => {
+    setGlobals();
+    const own = { testUserPermission: (user) => user.id === "p" };
+    const other = { testUserPermission: () => false };
+    const theirs = Object.assign(messageOf("t", {}), { author: { id: "q" }, speakerActor: other });
+    const mine = Object.assign(messageOf("o", {}), { author: { id: "q" }, speakerActor: own });
+    const authored = Object.assign(messageOf("a", {}), { author: { id: "p" }, speakerActor: other });
+    for (const message of [theirs, mine, authored]) game.messages.set(message.id, message);
+    const claim = (message) => CONFIG.queries[`${ID}.settle`]({ messageId: message.id, key: "use", op: "claim" }, { user: game.users.get("p") });
+    const { registerSettle } = await import("../scripts/settle.js");
+    registerSettle();
+    assert.deepEqual(await claim(theirs), { ok: false, why: "not yours" });
+    assert.equal(theirs.flags[ID]?.settled?.use, undefined, "nothing written");
+    assert.equal((await claim(mine)).ok, true);
+    assert.equal((await claim(authored)).ok, true);
+});

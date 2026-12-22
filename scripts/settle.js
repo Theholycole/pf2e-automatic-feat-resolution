@@ -55,6 +55,14 @@ export function itemUse(itemUuid, op) {
     return gm.query(QUERY, { use: true, itemUuid, op, userId: game.user.id });
 }
 
+function mayClaim(message, userId) {
+    const user = game.users.get?.(userId);
+    if (!user) return false;
+    if (user.isGM || (message.author?.id ?? message.user?.id ?? message.author) === userId) return true;
+    const speaker = message.speakerActor ?? (message.speaker?.actor ? game.actors?.get?.(message.speaker.actor) : null);
+    return Boolean(speaker?.testUserPermission?.(user, "OWNER"));
+}
+
 async function step({ messageId, key, op, userId, token = null, name = null, why = null, use = false, itemUuid = null, value = true } = {}) {
     if (use) return useStep({ itemUuid, op, userId });
     const message = game.messages.get(messageId);
@@ -63,6 +71,9 @@ async function step({ messageId, key, op, userId, token = null, name = null, why
         const now = settledOf(message, key);
         const path = `flags.${MODULE_ID}.settled.${key}`;
         if (op === "claim") {
+            // (Re-review 12-22: only someone the card is for claims it — a GM, its author, or an owner of its speaker — so a player can't
+            // claim, then void, another player's card through the query. The later steps need the claim's own token.)
+            if (!mayClaim(message, userId)) return { ok: false, why: "not yours" };
             if (now?.status === "done" || now?.status === "void") return { ok: false, why: now.status, reason: now.why ?? null };
             if (now?.status === "pending" && Date.now() - (now.at ?? 0) < STALE_MS) return { ok: false, why: "pending" };
             const fresh = globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2);

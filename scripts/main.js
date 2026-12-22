@@ -47,7 +47,7 @@ const withRollData = (dcs, item) => (dcs ? { ...dcs, resolve: (formula) => Roll.
 // The item module's card for a feat's plan it read (plan.builtin "teleport", "reroll"), or nothing without that module.
 function postItemCard(item, plan, sourceToken, message) {
     const post = itemApi()?.live?.postCard;
-    if (!post) { missingModule("PF2e Automatic Item Resolution", item); return Promise.resolve(null); }
+    if (!post) { missingModule("PF2e Automatic Item Resolution", item, ITEM_MODULE); return Promise.resolve(null); }
     const token = sourceToken?.object ?? sourceToken ?? item.actor.getActiveTokens?.(true)?.[0] ?? null;
     return post({ plan, item, actor: item.actor, token, message });
 }
@@ -172,7 +172,7 @@ async function cardForFeat(message) {
     if (!play) {
         if (plan?.builtin === "strike-activity" || CARD_KINDS.has(plan?.resolution?.kind) ||
             (!plan && /@Check\[|\bmake (?:a|an) (?:\w+ )?Strike\b/i.test(item.system?.description?.value ?? ""))) {
-            missingModule("PF2e Automatic Ability Resolution", item);
+            missingModule("PF2e Automatic Ability Resolution", item, ABILITY_MODULE);
         }
         return;
     }
@@ -242,7 +242,7 @@ async function regainPoint(item, plan) {
 // it. Its UUID by name in the text ("…Item.Web") is the pack's entry of that name.)
 async function castSpellLike(item, plan, sourceToken, message) {
     const cast = spellApi()?.castFromItem;
-    if (!cast) return missingModule("PF2e Automatic Spell Resolution", item);
+    if (!cast) return missingModule("PF2e Automatic Spell Resolution", item, SPELL_MODULE);
     const uuid = byName(plan.spell.uuid);
     if (!uuid) return;
     const recorded = (message.getFlag?.(MODULE_ID, "targets") ?? []).map((each) => fromUuidSync(each)).filter(Boolean).map((token) => token.object ?? token);
@@ -281,8 +281,15 @@ async function counteractWithPerception(item, plan) {
 // (2026-12-20, Astra's Feat review coverage: a feat whose card another module makes, with that module off — Webslinger's Web without the
 // spell module, a reroll without the item module —: the GM told once a session per module, not silent; PF2e's own card stands.)
 const missingSaid = new Set();
-function missingModule(name, item) {
-    if (missingSaid.has(name) || !game.user?.isGM) return;
+// (Re-review 12-22: a module that is active but hasn't published its API yet — still in its own "ready" just after load — is said to be
+// loading, not missing, and not counted toward "said once", so a real absence later is still told.)
+function missingModule(name, item, id = null) {
+    if (!game.user?.isGM) return;
+    if (id && game.modules.get(id)?.active) {
+        ui.notifications?.info?.(`${item?.name ?? "A feat"}: ${name} is still loading, so its card isn't made this time; PF2e's own card stands.`);
+        return;
+    }
+    if (missingSaid.has(name)) return;
     missingSaid.add(name);
     ui.notifications?.info?.(`${item?.name ?? "A feat"}: ${name} isn't active, so its card isn't made; PF2e's own card stands. (Said once.)`);
 }
@@ -328,7 +335,16 @@ Hooks.on("canvasReady", () => {
 
 Hooks.once("setup", () => {
     const pending = [];
-    if (game.modules.get(ABILITY_MODULE)?.active) pending.push(loadAbilityReaders().catch(error => console.warn(MODULE_ID, "Ability readers unavailable", error)));
+    // (Re-review 12-22: an active ability module whose readers won't load — an older release — told to the GM once at ready, not only the console:
+    // its Strike feats get no card then.)
+    if (game.modules.get(ABILITY_MODULE)?.active) pending.push(loadAbilityReaders().catch((error) => {
+        console.warn(MODULE_ID, "Ability readers unavailable", error);
+        const tell = () => {
+            if (game.user?.isGM) ui.notifications?.warn?.(`PF2e Automatic Feat Resolution: PF2e Automatic Ability Resolution is active but its readers couldn't be loaded (update it), so feats that need them get no card; PF2e's own cards stand.`);
+        };
+        if (game.ready) tell();
+        else Hooks.once("ready", tell);
+    }));
     if (game.modules.get(ITEM_MODULE)?.active) pending.push(Promise.all([import("../../pf2e-automatic-item-resolution/src/compiler/move.js"), import("../../pf2e-automatic-item-resolution/src/compiler/rerolls.js"), import("../../pf2e-automatic-item-resolution/src/compiler/spend.js"), import("../../pf2e-automatic-item-resolution/src/compiler/fortune.js")]).then(([move, rerolls, spend, fortune]) => { itemReaders = { movePlan: move.movePlan, rerollPlan: rerolls.rerollPlan, withSpend: spend.withSpend, rollTwicePlan: fortune.rollTwicePlan }; }).catch((error) => console.warn(`${MODULE_ID} | the item module's readers didn't load.`, error)));
     integrations = Promise.all(pending);
 });
